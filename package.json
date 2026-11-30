@@ -1,14 +1,14 @@
 {
   "name": "w-trade-strategy",
-  "version": "1.0.51",
+  "version": "1.0.52",
   "main": "dist/w-trade-strategy.umd.js",
   "dependencies": {
-    "w-data-csv": "^1.0.81",
-    "w-data-tdprovide": "^1.0.66",
-    "w-data-trade": "^1.0.76",
-    "w-dwdata-binance": "^1.0.79",
-    "w-trade-backtest": "^1.1.62",
-    "w-trade-solve": "^2.0.65",
+    "w-data-csv": "^1.0.82",
+    "w-data-tdprovide": "^1.0.67",
+    "w-data-trade": "^1.0.77",
+    "w-dwdata-binance": "^1.0.80",
+    "w-trade-backtest": "^1.1.63",
+    "w-trade-solve": "^2.0.66",
     "wsemi": "^1.9.89"
   },
   "devDependencies": {
