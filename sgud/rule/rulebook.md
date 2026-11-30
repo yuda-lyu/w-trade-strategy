@@ -153,6 +153,22 @@
   - 盤點:`git grep -n "removeEmptyArrayJsons" -- src`(定義 1、呼叫 1);`param/` 之寫入站點僅 `buildParams`(`dataConvert` 寫出與 `opt.series`;`git grep -nE "fdParam|fds\.param" -- src` 之其餘命中為讀取或建夾)。
   - 測試:`unit-buildParams`〈空序列檔之移除〉(500 根全算 1138 鍵與 22 個移除鍵〔手寫期望〕、短數據之 `buildCache`／`sweepSingle`／`solve`／重算實跑與「放回空檔即被下游拒」之對照、舊版空檔〔含本次排除之定義、各種空陣列寫法〕之移除與非空／非陣列／解析失敗／非 json／資料夾之保留、數據增減、自訂 method);變異(2026-11-28):不移除、移除長度 1、移除非陣列與解析失敗者、前段判定兩種錯法、只清本次定義、移除後仍列 keys、meta 舊欄不清、回傳缺欄／恆有欄、meta 恆寫、掃非 json 共 12 項皆轉紅;「不做前段判定」1 項存活(結果等價,只多讀檔)。
 
+- **TS-34 路徑內判定一律用 wsemi 之 `isPathInside`;清空資料夾不跟進目錄連結**:
+  - **規則(判定)**:路徑是否位於資料夾內,一律以 `wsemi` 之 `isPathInside`(分段判定,名稱以 `..` 起首之子項仍在內)判定,**不得自寫字串前綴或分段比對**;基準夾本身亦為內者寫為 `isPathInside(b, p) || path.relative(b, p) === ''`(`isWithin`,`src/recompute/pathRelation.mjs`)。用於「位於內即拒絕」之判定不得因無效路徑落空放行:`isPathInside` 對含 NUL 者回 `false`,判定前代換 NUL(`maskNul`,兩側皆代換;公開流程於入口即拒含 NUL 者,TS-35,此為直接呼叫之第二道)。別名(目錄連結、8.3 短名、大小寫)由 TS-19 之正規路徑與目錄本體兩法判定(`isPathInside` 不存取檔案系統)。重算建立 `fdOut` 後再核一次;建夾失敗時亦先核夾關係(檢查後才出現之別名以夾關係之訊息回報),再拋建夾之錯誤。
+  - **規則(刪除)**:遞迴刪除只經 `cleanFolder`(`src/util/fsx.mjs`)之 `wsemi` `fsDeleteFolder`(只刪實體資料夾);刪除不得跟進目錄連結(含掛載點型),指向處一律不刪;判定為非實體資料夾者不刪並拋固定訊息(TS-36)。其餘 `rmSync` 皆非遞迴(單一檔)。
+  - **限制**:不跟進連結之事實以 Node 24.22.1 實測(改刪除之寫法或升 Node 大版須重驗);掛載點型連結指向其同一上層內他項者(及尾端 `.` 之寫法)`wsemi` 判為資料夾,清空只移除連結本身後建回實體夾。
+  - 盤點:`git grep -nE "isPathInside|isWithin|startsWith\([^)]*\.\.|path\.relative\(" -- src`(站點:`pathRelation.mjs` 之 `isWithin` 定義 1 處、呼叫 2 處;無其他路徑內判定);`git grep -nE "fsDeleteFolder\(|rmSync\([^)]*recursive" -- src`(恰 `fsx.mjs` 之 `cleanFolder` 一處;其呼叫端 `sweepSingle`、`sweepPairs`)。
+  - 測試:`unit-pathGuard`(`isWithin` 之表列〔子項、`..` 起首之子項、基準夾本身、`..`、`../x`、鄰夾、基準夾外絕對路徑、相對路徑、含 NUL、Windows 大小寫與另一磁碟機與 UNC〕、`relationOf`、重算之拒絕與不寫任何檔、建立 `fdOut` 後之再核、清空輸出夾之一般與掛載點型目錄連結〔本身、帶尾端字元、深層〕)。變異 17 項(拿掉改用後之檢查、回到前綴判定、不代換 NUL、清空時跟進連結等)皆轉紅。
+- **TS-35 路徑輸入於入口檢測(跨套件規格〈輸入參數之檢測機制〉K2、P4)**:
+  - **規則**:本套件公開入口之路徑輸入——`cfg.root`、`cfg.fds` 各鍵、`opt.fpCache`、`opt.fdTar`、`opt.fdF1`、`opt.fdStrategies`、`opt.fdIn`、`opt.fdOut`、`opt.fdReport`、`createPipeline` 之 `readStrategies(fd)`／`countStrategies(fd)`、聚合物件之 `countStrategies(fd)`、`checkBasis` 之 `ctx.fdStrategies`／`ctx.fdTar`／`ctx.fdsCleared[i]`——一律經 `src/util/chkPath.mjs` 檢測:非字串即 `invalid <名稱>: must be a <folder|file> path string`,含 NUL 即 `invalid <名稱>: must not contain a NUL character`,**先於任何寫檔**,不得靜默改用預設(寫入與清空之目標被靜默換成預設夾會動到他處之檔)。選填者之 `undefined`、`null`、`''` 取預設;`fdOut` 各模式皆檢,`write` 模式未給或非字串用其既有訊息。新增路徑輸入時須接同一檢測並加入 `unit-pathOpt` 之入口表。
+  - 盤點:`git grep -nE "pathOptOf\(|chkPathStr\(" -- src`(定義外之站點 16:`cfg` 2、`createPipeline` 1、`recomputeStrategies` 3、`solve` 1、`solveRound` 1、`sweep/common` 1、`sweepPairs` 2、`sweepSingle` 1、`basis` 3、`fsx.countJson` 1);`git grep -nE "get\((opt|cfg|ctx), ['\`](fd|fp|root)" -- src`(讀取路徑鍵之處皆接上列檢測)。
+  - 測試:`unit-pathOpt`(入口表 32 項 × 非字串 8 值與含 NUL 3 值、`fdsCleared` 元素、既有訊息、未給取預設)。變異 21 項(拿掉型別或 NUL 檢測、以真假值判未給、逐入口改回舊寫法)皆轉紅。
+- **TS-36 寫入與清除之失敗不靜默**:
+  - **規則**:`wsemi` 檔案函數之結果一律以 `chkFsResult` 檢查,失敗即 throw／reject(不吞錯):建夾 `invalid <名稱>: must allow creating the folder`、寫檔 `… must allow writing files`、清空 `… must allow cleaning the folder`(`src/util/fsx.mjs` 之 `ensureFolder`、`writeJson`、`cleanFolder`;系統錯誤碼於 `err.code`,訊息不含路徑);`<名稱>` 由呼叫端給(該夾之 `opt` 鍵或 `cfg.fds.<鍵>`),每一呼叫點皆須給。`writeJson` 以暫存檔改名寫入(失敗不留半份、不動既有檔)。`ensureFolder` 建夾回錯而夾已存在(他行程同時建立)視為成功。夾本身為目錄連結者拒。口徑標記之 `meta` 夾建不出時沿用 `invalid cfg.root: must allow creating meta/basis.json.lock (<錯誤碼>)`。讀取(`readJsonOr` 之解析失敗回預設值)不在本條。
+  - **限制**:定義之因子序列檔由 `w-data-trade` 之 `dataConvert` 寫出、求解之策略檔由 `w-trade-solve` 寫出,其寫入失敗本套件不得知。
+  - 盤點:`git grep -nE "chkFsResult|fsWriteTextAtomic|fsDeleteFolder|fsCreateFolder|fsWriteJson" -- src`(皆在 `fsx.mjs`);`git grep -nE "ensureFolder\(|writeJson\(|cleanFolder\(" -- src`(`fsx.mjs` 外之呼叫點 21,皆帶名稱)。
+  - 測試:`unit-writeFail`(三函數之失敗與成功、各呼叫點之接線)、`api-fetchBinance`(`meta/aggregate.json`)。變異 31 項(拿掉各檢查、改就地寫入、逐呼叫點拿掉名稱、重算之兩處再核)皆轉紅。
+
 ## 3. 盤點指令與判準
 
 | 項 | 指令 | 判準 |
@@ -165,4 +181,4 @@
 
 ## 4. 測試清單(`test/`;前綴＝層級:`unit-` 單元、不連網)
 
-`unit-cfg`、`unit-buildOhlc`、`unit-buildParams`、`unit-sweep`、`unit-solve`、`unit-baseUnit`(TS-17/18)、`unit-recompute`(TS-19)、`unit-interval`(TS-11/20/21/25)、`unit-basis`(TS-22/26)、`unit-readCsvFolder`(TS-29)、`api-fetchBinance`(TS-24;本機 HTTP、作業系統配發之埠)、`unit-package`;共用件 `test/tools/synthKit.mjs`(合成 K 線與設定)、`test/tools/solveDet.mjs`(求解之決定性輔助,TS-28;`unit-baseUnit`、`unit-solve`、`unit-recompute` 共用)、`test/tools/fakeExchange.mjs`(假交易所,`api-fetchBinance` 與 `abPipeline --raw` 共用)、`test/tools/abPipeline.mjs`(前後對拍)、`test/tools/bpParity.mjs`(`buildParams` 之對拍情境與雜湊,TS-30;`unit-buildParams` 之快照案取用,目錄為去掉 TS-31 之 4 個新定義者)、`test/tools/tmpdir.mjs`、`test/tools/jsdocExamples.mjs`、`test/tools/lockChild.mjs`(`unit-recompute` 之子行程:多個行程同時取鎖)。
+`unit-cfg`、`unit-buildOhlc`、`unit-buildParams`、`unit-sweep`、`unit-solve`、`unit-baseUnit`(TS-17/18)、`unit-recompute`(TS-19)、`unit-interval`(TS-11/20/21/25)、`unit-basis`(TS-22/26)、`unit-readCsvFolder`(TS-29)、`unit-pathGuard`(TS-34)、`unit-pathOpt`(TS-35)、`unit-writeFail`(TS-36)、`api-fetchBinance`(TS-24;本機 HTTP、作業系統配發之埠)、`unit-package`;共用件 `test/tools/synthKit.mjs`(合成 K 線與設定)、`test/tools/solveDet.mjs`(求解之決定性輔助,TS-28;`unit-baseUnit`、`unit-solve`、`unit-recompute` 共用)、`test/tools/fakeExchange.mjs`(假交易所,`api-fetchBinance` 與 `abPipeline --raw` 共用)、`test/tools/abPipeline.mjs`(前後對拍)、`test/tools/bpParity.mjs`(`buildParams` 之對拍情境與雜湊,TS-30;`unit-buildParams` 之快照案取用,目錄為去掉 TS-31 之 4 個新定義者)、`test/tools/tmpdir.mjs`、`test/tools/jsdocExamples.mjs`、`test/tools/lockChild.mjs`(`unit-recompute` 之子行程:多個行程同時取鎖)。

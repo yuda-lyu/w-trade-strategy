@@ -108,6 +108,31 @@ describe('api-fetchBinance(與w-dwdata-binance之對接)', function() {
         }
     })
 
+    it('W03(TS-36) meta/aggregate.json寫入失敗: fetchBinance以固定訊息reject(帶錯誤碼), 不留該檔與暫存檔', async function() {
+        this.timeout(120000)
+        let tz = 'Asia/Taipei'
+        let dayStart = makeOtt(tz)().add(-20, 'day').format('YYYY-MM-DD')
+        let c = normalizeCfg({ root: path.resolve(fdTmp, 'dfail'), name: 'TST', symbol: 'TSTUSDT', interval: '1day', aggregateFrom: '4hr', timeZone: tz, dayStart })
+        let fp = path.resolve(c.fds.meta, 'aggregate.json')
+        let wf = fs.writeFileSync
+        let hits = 0
+        fs.writeFileSync = (p, ...a) => {
+            if (String(p) === fp || String(p).startsWith(`${fp}.`)) {
+                hits += 1
+                throw Object.assign(new Error(`ENOSPC: native message ${fdTmp}`), { code: 'ENOSPC' })
+            }
+            return wf(p, ...a)
+        }
+        try {
+            await assert.rejects(fetchBinance(c, { endpointPrice: epOf('price'), endpointIndex: epOf('index') }), (e) => e.message === 'invalid cfg.fds.meta: must allow writing files' && e.code === 'ENOSPC')
+        }
+        finally {
+            fs.writeFileSync = wf
+        }
+        assert.ok(hits > 0, '前提: 故障已發生')
+        assert.deepStrictEqual(fs.readdirSync(c.fds.meta), [])
+    })
+
     //期間內之洞之案共用: 1day(由假交易所之4h合併, 台北); 回傳{build, fmt, dP, dP2, dIs, onlyNames}
     let gapEnv = () => {
         let tz = 'Asia/Taipei'

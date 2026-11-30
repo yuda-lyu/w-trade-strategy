@@ -13,6 +13,7 @@ import isbol from 'wsemi/src/isbol.mjs'
 import isday from 'wsemi/src/isday.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
+import pathOptOf, { chkPathStr } from './util/chkPath.mjs'
 
 
 /**
@@ -251,6 +252,7 @@ let rawKeyOf = (cfg) => {
  * train為訓練期{timeStart,timeEnd[,timeEndByMode:{long,short}]}, 為最佳化求解與普測之評估區間; timeEnd(與timeEndByMode)為最後一根納入之K線之開盤時刻(該根整根納入; 每根1日而期間止於D日00:00者應寫D−1日00:00); 未給時僅能執行數據與參數階段
  * settings為策略之資金與手續費(預設{uIni:1000,uTrade:1,rFee:0.0005}); 可另給unit(基礎單位{rule,buffer,units}, 見normalizeUnit; rule須記asOf與source), 給予時普測、求解與策略庫重算之每單名義依基礎單位, uIni為研究用本金(須為有效正數, 數字或數字字串, 通過即轉為數值; 只作策略庫重算統計超過者之基準, 只列不判, 普測與求解不以之判定), unit內之數字字串亦轉為數值後落地, unit隨策略檔落地; 未給unit時行為不變(uIni等設定原樣)
  * cfg之鍵只認CFG_KEYS，打錯之鍵拋錯(靜默接受會使正名鍵維持預設而無人察覺)
+ * 路徑: root須為資料夾路徑字串；fds各鍵未給(undefined、null或空字串)取root下之同名子夾；root與fds各鍵給了而非字串即throw `invalid cfg.<root|fds.<鍵>>: must be a folder path string`，含NUL字元即throw `invalid cfg.<root|fds.<鍵>>: must not contain a NUL character`(訊息不含輸入值)
  *
  * @function
  * @param {Object} cfg 輸入設定物件
@@ -280,10 +282,10 @@ let normalizeCfg = (cfg = {}) => {
 
     //root
     let root = get(cfg, 'root', '')
-    if (!isestr(root)) {
+    if (root === undefined || root === null || root === '') {
         throw new Error(`invalid cfg.root[${root}]`)
     }
-    root = path.resolve(root)
+    root = path.resolve(chkPathStr(root, 'cfg.root'))
 
     //name, symbol, interval
     let name = get(cfg, 'name', '')
@@ -397,8 +399,8 @@ let normalizeCfg = (cfg = {}) => {
     //fds
     let fds = {}
     for (let k of FDS) {
-        let fd = get(cfg, `fds.${k}`, '')
-        fds[k] = isestr(fd) ? path.resolve(fd) : path.resolve(root, k)
+        let fd = pathOptOf(get(cfg, `fds.${k}`, ''), `cfg.fds.${k}`)
+        fds[k] = fd !== null ? path.resolve(fd) : path.resolve(root, k)
     }
 
     //settings, 策略之資金與手續費(與使用端既有管線一致: uIni 1000、uTrade 1、rFee 0.0005)

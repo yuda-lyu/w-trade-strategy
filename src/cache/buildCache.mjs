@@ -53,7 +53,7 @@ let fpCacheOf = (cfg) => path.resolve(cfg.fds.cache, 'cacheKLinesTpSl.json')
  */
 let buildCache = async (cfg, opt = {}) => {
 
-    ensureFolder(cfg.fds.param)
+    ensureFolder(cfg.fds.param, 'cfg.fds.param')
     let fpCache = fpCacheOf(cfg)
     let fpMeta = path.resolve(cfg.fds.meta, 'cache.json')
 
@@ -92,7 +92,7 @@ let buildCache = async (cfg, opt = {}) => {
     //build
     let r = await buildKLinesTpSl(cfg.fds.ohlc, cfg.fds.param, fpCache, want)
     let meta = { fpCache, want, meta: r.meta, at: nowIso() }
-    writeJson(fpMeta, meta)
+    writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
 
     return { ...meta, changed: true }
 }

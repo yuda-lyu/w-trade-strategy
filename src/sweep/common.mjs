@@ -9,6 +9,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import { makeOtt } from '../util/ott.mjs'
+import pathOptOf from '../util/chkPath.mjs'
 import { fpCacheOf } from '../cache/buildCache.mjs'
 import { barTimeOf } from '../cfg.mjs'
 
@@ -49,7 +50,7 @@ let assmDefaultOf = (barsPerDay) => ({
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.fpCache] 輸入先觸快取檔路徑，預設cfg.fds.cache/cacheKLinesTpSl.json
+ * @param {String} [opt.fpCache] 輸入先觸快取檔路徑，預設cfg.fds.cache/cacheKLinesTpSl.json(給了而非字串或含NUL字元即throw)
  * @param {Array} [opt.tpsls=[4,5,6,7,8,9,10]] 輸入止盈止損百分比陣列(tp=sl)，各元素須為正數(數值或數字字串)，否則throw `invalid opt.tpsls: must be an array of positive numbers`
  * @param {Array} [opt.thsLong] 輸入做多門檻陣列，預設0~2切10段
  * @param {Array} [opt.thsShort] 輸入做空門檻陣列，預設-2~0切10段
@@ -67,8 +68,8 @@ let sweepCfgOf = (cfg, opt = {}) => {
         throw new Error(`cfg.train未給, 普測須以訓練期為等效年化基準`)
     }
 
-    let fpCache = get(opt, 'fpCache', '')
-    if (!isestr(fpCache)) {
+    let fpCache = pathOptOf(get(opt, 'fpCache'), 'opt.fpCache', 'file')
+    if (fpCache === null) {
         fpCache = fpCacheOf(cfg)
     }
     if (!fsIsFile(fpCache)) {

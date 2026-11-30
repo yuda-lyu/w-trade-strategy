@@ -443,9 +443,9 @@ let buildOhlc = async (cfg, opt = {}) => {
     }
 
     //write
-    writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyOhlc}.json`), arrP, { format: false })
+    writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyOhlc}.json`), arrP, { format: false, name: 'cfg.fds.ohlc' })
     if (arrI) {
-        writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyIndex}.json`), arrI, { format: false })
+        writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyIndex}.json`), arrI, { format: false, name: 'cfg.fds.ohlc' })
     }
 
     //meta
@@ -472,7 +472,7 @@ let buildOhlc = async (cfg, opt = {}) => {
     let fpMeta = path.resolve(cfg.fds.meta, 'ohlc.json')
     let prev = readJsonOr(fpMeta, null)
     let changed = !prev || prev.timeLast !== meta.timeLast || prev.nPrice !== meta.nPrice || prev.nIndex !== meta.nIndex || prev.timeFirst !== meta.timeFirst
-    writeJson(fpMeta, meta)
+    writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
 
     return { ...meta, changed }
 }

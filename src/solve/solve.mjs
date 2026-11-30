@@ -1,12 +1,12 @@
 import path from 'path'
 import { Worker } from 'worker_threads'
 import get from 'lodash-es/get.js'
-import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
 import { prepareSolve, runRound, chkOml } from './solveRound.mjs'
 import { serializableCfg } from '../cfg.mjs'
 import { ensureFolder, countJson } from '../util/fsx.mjs'
+import pathOptOf from '../util/chkPath.mjs'
 import { checkBasis } from '../util/basis.mjs'
 
 
@@ -46,7 +46,7 @@ let SOLVE_OPT_KEYS = Object.freeze([
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.fdStrategies] 輸入策略庫資料夾，預設cfg.fds.strategies
+ * @param {String} [opt.fdStrategies] 輸入策略庫資料夾，預設cfg.fds.strategies(給了而非字串或含NUL字元即throw)；無法建立即throw固定訊息(見src/util/fsx.mjs)
  * @param {String} [opt.engine='fast'] 輸入評估核心，'fast'或'full'
  * @param {String} [opt.methodOml='RGA'] 輸入最佳化演算法，'RGA'、'DE'、'HS'、'PSO'或'ACO'
  * @param {Integer} [opt.workers=0] 輸入平行worker數，0為本程序內執行
@@ -102,13 +102,13 @@ let createSolver = (cfg, opt = {}) => {
     if (!Number.isInteger(workers) || workers < 0) {
         workers = 0
     }
-    let fdStrategies = get(opt, 'fdStrategies', '')
-    fdStrategies = isestr(fdStrategies) ? path.resolve(fdStrategies) : cfg.fds.strategies
+    let vSt = pathOptOf(get(opt, 'fdStrategies'), 'opt.fdStrategies')
+    let fdStrategies = vSt !== null ? path.resolve(vSt) : cfg.fds.strategies
 
     //basis, 工作根之口徑檢查(先於建夾與任何輪次; 不一致或無標記而策略庫已有他口徑之策略即throw); 須寫標記者由runRound於首個策略存檔之前以重讀 → 比對 → 寫入(求解選項此時已經w-trade-solve檢測, 無效者不留標記)
     checkBasis(cfg, 'solve', { fdStrategies, optSolve: opt })
 
-    ensureFolder(fdStrategies)
+    ensureFolder(fdStrategies, vSt !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
 
     let maxStrategies = isnum(opt.maxStrategies) ? opt.maxStrategies : 0
     let maxRounds = isnum(opt.maxRounds) ? opt.maxRounds : 0

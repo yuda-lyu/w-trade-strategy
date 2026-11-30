@@ -11,6 +11,7 @@ import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import { getOffsets } from 'w-dwdata-binance/src/intervals.mjs'
 import { INTERVAL_SEC_DEFAULT, rawPlanOf } from '../cfg.mjs'
 import { ensureFolder } from './fsx.mjs'
+import pathOptOf, { chkPathStr } from './chkPath.mjs'
 
 
 //工作根之口徑標記(meta/basis.json): 防止同一工作根混存不同口徑之產物(同名檔不同義、凍結之正規化常數失真)
@@ -261,7 +262,7 @@ let hasJson = (fd) => {
  * @param {Array} [ctx.fdsCleared=[]] 輸入本階段開始時即清空之資料夾路徑陣列
  * @param {Object} [ctx.optSolve] 輸入stage為'solve'時之求解設定物件
  * @param {String} [ctx.fdStrategies] 輸入stage為'solve'時之策略庫資料夾，預設cfg.fds.strategies
- * @param {String} [ctx.fdTar] 輸入普測之輸出資料夾(列入綁定之產物)
+ * @param {String} [ctx.fdTar] 輸入普測之輸出資料夾(列入綁定之產物)；ctx之路徑給了而非字串或含NUL字元即throw `invalid ctx.<名稱>: must …`
  * @returns {Object|null} 回傳須寫入之標記物件或null(無須寫入)
  * @example
  * need test in nodejs.
@@ -272,9 +273,11 @@ let checkBasis = (cfg, stage, ctx = {}) => {
 
     let isSolve = stage === 'solve'
     let want = basisOf(cfg, isSolve ? get(ctx, 'optSolve', {}) : undefined)
-    let fdStrategies = path.resolve(get(ctx, 'fdStrategies', '') || cfg.fds.strategies)
-    let fdTar = get(ctx, 'fdTar', '') ? path.resolve(ctx.fdTar) : null
-    let cleared = new Set(get(ctx, 'fdsCleared', []).map((fd) => path.resolve(fd)))
+    let vSt = pathOptOf(get(ctx, 'fdStrategies'), 'ctx.fdStrategies')
+    let fdStrategies = path.resolve(vSt !== null ? vSt : cfg.fds.strategies)
+    let vTar = pathOptOf(get(ctx, 'fdTar'), 'ctx.fdTar')
+    let fdTar = vTar !== null ? path.resolve(vTar) : null
+    let cleared = new Set(get(ctx, 'fdsCleared', []).map((fd, i) => path.resolve(chkPathStr(fd, `ctx.fdsCleared[${i}]`))))
 
     //assertEmpty, 綁定之產物須為空(本階段即將清空者除外)
     let assertEmpty = (items) => {
@@ -495,7 +498,12 @@ let commitBasis = (cfg, marker) => {
             return
         }
     }
-    ensureFolder(path.dirname(fp))
+    try {
+        ensureFolder(path.dirname(fp), 'cfg.fds.meta')
+    }
+    catch (err) {
+        throw new Error(`invalid cfg.root: must allow creating meta/basis.json.lock (${codeOf(err)})`) //meta夾建不出即無法建立互斥檔
+    }
     withGuard(fp, () => {
         let mk = readBasis(cfg)
         if (mk === null) {

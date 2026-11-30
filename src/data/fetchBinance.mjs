@@ -103,7 +103,7 @@ let fetchBinance = async (cfg, opt = {}) => {
             price: brief(price),
             index: brief(index),
             at: nowIso(),
-        })
+        }, { name: 'cfg.fds.meta' })
     }
 
     return { price, index }

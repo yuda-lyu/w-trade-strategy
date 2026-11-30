@@ -1,26 +1,35 @@
 import fs from 'fs'
 import path from 'path'
 import get from 'lodash-es/get.js'
+import isarr from 'wsemi/src/isarr.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
+import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
-import fsWriteJson from 'wsemi/src/fsWriteJson.mjs'
+import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import { chkPathStr } from './chkPath.mjs'
 
 
 /**
- * 資料夾不存在則建立
+ * 資料夾不存在則建立；無法建立(含該路徑為檔案、目錄連結等非實體資料夾)即throw `invalid <name>: must allow creating the folder`(系統錯誤碼於err.code，訊息不含路徑)
  *
  * @function
  * @param {String} fd 輸入資料夾路徑字串
+ * @param {String} [name='folder'] 輸入訊息所用之名稱字串(程式常數，不含路徑)
  * @returns {String} 回傳同一路徑字串
  * @example
  * need test in nodejs.
  *
- * ensureFolder('./data/param')
+ * ensureFolder('./data/param', 'cfg.fds.param')
  */
-let ensureFolder = (fd) => {
+let ensureFolder = (fd, name = 'folder') => {
     if (!fsIsFolder(fd)) {
-        fsCreateFolder(fd)
+        let r = fsCreateFolder(fd)
+        if (r.error && !fsIsFolder(fd)) { //他行程同時建立而本次回錯者, 資料夾已存在即達成目的
+            chkFsResult(r, `invalid ${name}: must allow creating the folder`)
+        }
     }
     return fd
 }
@@ -48,22 +57,35 @@ let readJsonOr = (fp, def = null) => {
 
 
 /**
- * 寫出json檔(自動建立上層資料夾)
+ * 寫出json檔(自動建立上層資料夾；以暫存檔改名寫入，失敗時不留寫一半之檔與暫存檔，既有檔內容不變)
+ *
+ * 上層資料夾無法建立即throw `invalid <name>: must allow creating the folder`；寫入失敗(含資料非物件或陣列、無法序列化)即throw `invalid <name>: must allow writing files`；系統錯誤碼於err.code，訊息不含路徑
  *
  * @function
  * @param {String} fp 輸入檔案路徑字串
- * @param {*} obj 輸入資料
+ * @param {Object|Array} obj 輸入資料
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Boolean} [opt.format=true] 輸入是否縮排布林值，預設true
+ * @param {String} [opt.name='file'] 輸入訊息所用之名稱字串(程式常數，不含路徑)
  * @returns {undefined} 無回傳
  * @example
  * need test in nodejs.
  *
- * writeJson('./data/meta/x.json', { a: 1 })
+ * writeJson('./data/meta/x.json', { a: 1 }, { name: 'cfg.fds.meta' })
  */
 let writeJson = (fp, obj, opt = {}) => {
-    ensureFolder(path.dirname(fp))
-    fsWriteJson(fp, obj, { useFormat: opt.format !== false })
+    let name = get(opt, 'name', 'file')
+    ensureFolder(path.dirname(fp), name)
+    let c = null //非物件亦非陣列、無法序列化者維持null, 由寫入函數回錯
+    if (isobj(obj) || isarr(obj)) {
+        try {
+            c = JSON.stringify(obj, null, opt.format !== false ? 2 : 0)
+        }
+        catch (err) {
+            c = null
+        }
+    }
+    chkFsResult(fsWriteTextAtomic(fp, c), `invalid ${name}: must allow writing files`)
 }
 
 
@@ -141,7 +163,7 @@ let removeEmptyArrayJsons = (fd) => {
  * 計算資料夾內第1層json檔數
  *
  * @function
- * @param {String} fd 輸入資料夾路徑字串
+ * @param {String} fd 輸入資料夾路徑字串；非字串即throw `invalid fd: must be a folder path string`，含NUL字元即throw `invalid fd: must not contain a NUL character`
  * @returns {Number} 回傳檔數，資料夾不存在時為0
  * @example
  * need test in nodejs.
@@ -149,6 +171,7 @@ let removeEmptyArrayJsons = (fd) => {
  * let n = countJson('./data/strategies')
  */
 let countJson = (fd) => {
+    chkPathStr(fd, 'fd')
     if (!fsIsFolder(fd)) {
         return 0
     }
@@ -165,20 +188,20 @@ let countJson = (fd) => {
 /**
  * 清空資料夾內全部檔案與子資料夾(不存在則建立)
  *
+ * 只刪除實體資料夾(不跟進目錄連結)；該路徑為檔案、目錄連結等非實體資料夾或刪除失敗即throw `invalid <name>: must allow cleaning the folder`，清除後無法建立即throw `invalid <name>: must allow creating the folder`；系統錯誤碼於err.code，訊息不含路徑
+ *
  * @function
  * @param {String} fd 輸入資料夾路徑字串
+ * @param {String} [name='folder'] 輸入訊息所用之名稱字串(程式常數，不含路徑)
  * @returns {String} 回傳同一路徑字串
  * @example
  * need test in nodejs.
  *
- * cleanFolder('./data/strategiesP1')
+ * cleanFolder('./data/strategiesP1', 'cfg.fds.strategiesP1')
  */
-let cleanFolder = (fd) => {
-    if (fsIsFolder(fd)) {
-        fs.rmSync(fd, { recursive: true, force: true })
-    }
-    fsCreateFolder(fd)
-    return fd
+let cleanFolder = (fd, name = 'folder') => {
+    chkFsResult(fsDeleteFolder(fd), `invalid ${name}: must allow cleaning the folder`) //不存在者視為已清; 非實體資料夾回錯、不刪
+    return ensureFolder(fd, name)
 }
 
 

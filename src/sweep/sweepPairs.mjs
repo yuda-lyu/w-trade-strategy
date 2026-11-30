@@ -1,13 +1,13 @@
 import path from 'path'
 import get from 'lodash-es/get.js'
 import map from 'lodash-es/map.js'
-import isestr from 'wsemi/src/isestr.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import genStrategyFileName from 'w-trade-solve/src/genStrategyFileName.mjs'
 import parfor from '../util/parfor.mjs'
+import pathOptOf from '../util/chkPath.mjs'
 import { sweepCfgOf } from './common.mjs'
 import buildP2Data from './sweepPairs_data.mjs'
 import dedupStrategies from './dedupStrategies.mjs'
@@ -24,8 +24,8 @@ import { checkBasis, commitBasis } from '../util/basis.mjs'
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
  * @param {Object} [opt={}] 輸入設定物件，預設{}，另接受sweepCfgOf之tpsls/assm/fpCache
- * @param {String} [opt.fdF1] 輸入單因子策略資料夾，預設cfg.fds.strategiesP1
- * @param {String} [opt.fdTar] 輸入輸出資料夾，預設cfg.fds.strategiesP2
+ * @param {String} [opt.fdF1] 輸入單因子策略資料夾，預設cfg.fds.strategiesP1(給了而非字串或含NUL字元即throw)
+ * @param {String} [opt.fdTar] 輸入輸出資料夾，預設cfg.fds.strategiesP2(給了而非字串或含NUL字元即throw)；清空或寫入失敗即throw固定訊息(見src/util/fsx.mjs)
  * @param {Number} [opt.numTradeFinMin=50] 輸入納入比較之已平倉筆數門檻(須大於此值)
  * @param {Number} [opt.eqYrMin=15] 輸入輸出門檻之等效年化(%)
  * @param {Integer} [opt.limit=0] 輸入每方向只取前limit個單因子(快速測試用)，0為全量
@@ -45,10 +45,11 @@ let sweepPairs = async (cfg, opt = {}) => {
 
     let sc = sweepCfgOf(cfg, opt)
 
-    let fdF1 = get(opt, 'fdF1', '')
-    fdF1 = isestr(fdF1) ? path.resolve(fdF1) : cfg.fds.strategiesP1
-    let fdTar = get(opt, 'fdTar', '')
-    fdTar = isestr(fdTar) ? path.resolve(fdTar) : cfg.fds.strategiesP2
+    let vF1 = pathOptOf(get(opt, 'fdF1'), 'opt.fdF1')
+    let fdF1 = vF1 !== null ? path.resolve(vF1) : cfg.fds.strategiesP1
+    let vTar = pathOptOf(get(opt, 'fdTar'), 'opt.fdTar')
+    let fdTar = vTar !== null ? path.resolve(vTar) : cfg.fds.strategiesP2
+    let nameTar = vTar !== null ? 'opt.fdTar' : 'cfg.fds.strategiesP2'
     let numTradeFinMin = get(opt, 'numTradeFinMin', 50)
     let eqYrMin = get(opt, 'eqYrMin', 15)
     let limit = get(opt, 'limit', 0)
@@ -84,10 +85,10 @@ let sweepPairs = async (cfg, opt = {}) => {
 
     //3) fdTar
     if (cleanFdOut) {
-        cleanFolder(fdTar)
+        cleanFolder(fdTar, nameTar)
     }
     else {
-        ensureFolder(fdTar)
+        ensureFolder(fdTar, nameTar)
     }
 
     //4) run
@@ -99,7 +100,7 @@ let sweepPairs = async (cfg, opt = {}) => {
     let nr = Math.max(Math.floor(n / 200), 1)
     let writeOne = (s) => {
         let fn = genStrategyFileName(s.name, s.interval, s.mode, map(s.conds, 'key'), s.settings, s.summary)
-        writeJson(path.resolve(fdTar, fn), s)
+        writeJson(path.resolve(fdTar, fn), s, { name: nameTar })
         nOut++
     }
     if (jobs.length > 0) {

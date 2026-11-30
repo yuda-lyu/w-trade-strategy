@@ -455,8 +455,8 @@ let buildParams = async (cfg, opt = {}) => {
 
     //fds
     let fdOhlc = cfg.fds.ohlc
-    let fdParam = ensureFolder(cfg.fds.param)
-    let fdMeta = ensureFolder(cfg.fds.meta)
+    let fdParam = ensureFolder(cfg.fds.param, 'cfg.fds.param')
+    let fdMeta = ensureFolder(cfg.fds.meta, 'cfg.fds.meta')
 
     //arrP, arrI
     let arrP = readJsonOr(path.resolve(fdOhlc, `${cfg.keyOhlc}.json`), null)
@@ -747,7 +747,7 @@ let buildParams = async (cfg, opt = {}) => {
                     throw new Error(`opt.series.${key}[${i}]須為{time:'YYYY-MM-DDTHH:mm:ss',param}`)
                 }
             }
-            writeJson(path.resolve(fdParam, `${key}.json`), map(arr, (v) => ({ time: v.time, param: v.param })), { format: false })
+            writeJson(path.resolve(fdParam, `${key}.json`), map(arr, (v) => ({ time: v.time, param: v.param })), { format: false, name: 'cfg.fds.param' })
             seriesKeys.push(key)
         }
     }
@@ -777,7 +777,7 @@ let buildParams = async (cfg, opt = {}) => {
         delete meta.emptyKeys
     }
     meta.at = nowIso()
-    writeJson(fpMeta, meta)
+    writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
 
     let keys = listJsonKeys(fdParam)
     return {

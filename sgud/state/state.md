@@ -1,4 +1,4 @@
-# 現況(w-trade-strategy)— 2026-11-28
+# 現況(w-trade-strategy)— 2026-11-30
 
 > 只記現況,不寫過程(過程在 `../exp/`)。接續工作先讀本檔;完成一項功能或結束一輪工作即更新。路徑為套件根相對路徑。
 
@@ -13,6 +13,7 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-11-30 | TS-34～TS-36(`unit-pathGuard`、`unit-pathOpt`、`unit-writeFail`)後之全套 `npm test`(`--no-parallel`,經測試鎖;`wsemi` 1.9.87、Node 24.22.1) | 370 通過、0 失敗、0 略過 |
 | 2026-11-18 | 全套 `npm test`(`--no-parallel`,經測試鎖;`w-trade-solve` 2.0.40、`w-trade-backtest` 1.1.40、`wsemi` 1.9.65) | 126 案全綠(原 56 + `unit-baseUnit` 19 + `unit-recompute` 51;約 2.5 分鐘);eslint(`src`、`test`、`toolg`)0 問題 |
 | 2026-11-18 | 基礎單位與策略庫重算之修前紅 | 1.0.16 原碼:`unit-baseUnit` 17 紅、2 綠(皆為未給 `unit` 之案),`unit-recompute` 因新模組不存在而不載入;提案原碼(未經本輪修改):70 案中 18 紅(數字字串轉數值、V19／V20 訊息、鎖檔接手之保護檔) |
 | 2026-11-18 | 變異(於副本逐項改壞後跑對應測試檔) | 82 項:紅 81、存活 1(L04 先建空檔再寫內容之非原子建立:兩項防線重疊而不可觀察,見 TS-19〈已知限制〉④);含 S 13 項、L 11 項、J 8 項與各裁定之處;逐項還原並逐位核對 |
@@ -79,9 +80,15 @@
 | 求解資源閘 `opt.gate`(每輪起跑前由主程序 `await`;閘拋錯記 errors 並放行;閘後再查停止條件;停止時全體 worker 收 `stop`) | 落地(未發布;待發布流程升版) | TS-16;`unit-solve`〈gate〉11 案 |
 | 發布面守門(package.json、依賴對帳、dist 打包寫法、打包清單、g.mjs、JSDoc 範例實跑、通用機敏樣式) | 落地 | TS-01~06;`unit-package` |
 | 基礎單位 `settings.unit`(普測與求解之每單名義依交易所最小可下單數量、策略檔記錄交易規則與緩衝;單一策略不設持倉門檻) | 落地(未發布;數字字串於檢測後轉為數值落地) | TS-17/18;`unit-baseUnit` |
+| 路徑內判定(`isWithin`)用 `wsemi` `isPathInside`＋同一路徑,含 NUL 之路徑照分段判定;清空輸出夾 `cleanFolder` 之刪除不跟進目錄連結 | 落地(未發布) | TS-34;`unit-pathGuard` |
+| 路徑輸入(`cfg.root`、`cfg.fds`、各 `opt.fd*`／`fpCache`、`readStrategies`／`countStrategies` 之夾、`checkBasis` 之 `ctx`)於入口檢測,非字串或含 NUL 以固定訊息拒收(不再靜默改用預設) | 落地(未發布;不相容之改變,README〈限制與注意〉) | TS-35;`unit-pathOpt` |
+| 建夾、寫 json(暫存檔改名)、清空之失敗以固定訊息(帶系統錯誤碼)throw／reject;夾本身為目錄連結者拒 | 落地(未發布;不相容之改變,README〈限制與注意〉) | TS-36;`unit-writeFail`、`api-fetchBinance` |
 | 策略庫重算 `recomputeStrategies`(忠實重放先行、`verify`／`dry`／`write`、寫至另一夾〔不提供原地寫回;別名與上下層皆拒〕、續跑〔輸出檔雜湊核對〕、鎖檔〔保護檔接手〕、統計、跨門檻與無門檻清單、超過 `uIni` 者之隻數與最大者;選項之數字字串轉數值;檔內 `settings.uIni` 與 `settings.unit` 之數字字串視同同值之數字,同值且 `fitness` 現行者為 `already`〔逐位複製含原字串寫法〕,`uIni` 為無效值者忠實重放被回測套件拒絕而記 `error`、不中斷整批;給 `cfg.timeBasis` 時目標口徑另含時間欄、檔名以檔內級距組成) | 落地(未發布) | TS-19/20/21;`unit-recompute`、`unit-interval` |
 
 ## 待辦與已知限制
+
+- **發布前提(TS-36)**:`wsemi` 1.9.87 之 `fsIsFolder` 把 UNC 分享根下一層之資料夾判為非資料夾,以之作工作夾者會被拒;發布版之 `wsemi` 下限須含修正。
+- **寫入失敗仍不回報之處(TS-36 之限制)**:定義之因子序列檔由 `w-data-trade`(1.0.75)之 `dataConvert` 寫出、`solve` 之策略檔由 `w-trade-solve` 之 `estimKeys` 寫出,兩者忽略 `wsemi` 檔案函數之回傳,寫入失敗時本套件照常寫 `meta`／回報成功;須該二套件修正(已列回饋)。
 
 - **nm 之取法(TS-30)**:①`NM_MIN_N` 為固定值 50(依合成數據之實測;未以真實行情驗證,使用端若以其真實數據發現不宜可另案),不設選項。②`'period'` 時於本套件外自行以 `meta.nm` 正規化者須依期別取 `byPeriod`(README 已註)。③`dist/`、`docs/` 為發布流程產製,本庫未重編(新增之匯出不入聚合匯出,`dist` 之匯出鍵不變;發布流程重編後須重驗)。④啟用新取法者之因子值口徑不同,只宜用於新建之工作根(或 `opt.recalibrate`,既有策略之門檻即失真),策略庫、快取與普測須於該口徑下重建。
 - **nm 與 index 側校正之計算口徑(TS-32;使用端排程第 690 項)**:`timeBegin` 早於 nm 期間起點之新建工作根與 `recalibrate` 之工作根,常數、index 側校正參數與序列值同舊版不同(須於新常數下重建策略庫);凍結根不變。未以真實行情驗證(合成數據)。指標(含自訂 `calcs`)須為因果者(README 已註;本套件不檢)。使用端以舊口徑建立之工作根若要新口徑須 `recalibrate` 或另建。

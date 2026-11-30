@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
 
 
 //DEPS, 預設之檔案系統操作(測試可逐項替換以驗各判定法之分支)
@@ -102,8 +103,12 @@ let idsUpOf = (p, deps) => {
 }
 
 
+//maskNul, isPathInside對含NUL之字串一律回false, 而本判定用於拒絕(位於內即不執行重算): 判定前代換NUL, 使其照分段判定而不致落空放行
+let maskNul = (p) => p.replaceAll('\u{0}', '\u{FFFD}')
+
+
 /**
- * 正規路徑child是否等於或位於parent之內(以路徑分隔為界)
+ * 正規路徑child是否等於或位於parent之內(以路徑分隔為界): 嚴格位於內者依wsemi之isPathInside判定(名稱以..起首之子項仍在內; 含NUL字元之路徑照樣分段判定), 另含同一路徑
  *
  * @function
  * @param {String} child 輸入正規路徑字串
@@ -114,11 +119,11 @@ let idsUpOf = (p, deps) => {
  * console.log(isWithin('/a/b/c', '/a/b'), isWithin('/a/b_bu', '/a/b'))
  * // => true false
  *
+ * console.log(isWithin('/a/b', '/a/b'), isWithin('/a/b/..c', '/a/b'))
+ * // => true true
+ *
  */
-let isWithin = (child, parent) => {
-    let rel = path.relative(parent, child)
-    return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-}
+let isWithin = (child, parent) => isPathInside(maskNul(parent), maskNul(child)) || path.relative(parent, child) === ''
 
 
 /**

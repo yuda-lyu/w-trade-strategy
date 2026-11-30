@@ -11,6 +11,7 @@ import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import parfor from '../util/parfor.mjs'
+import pathOptOf from '../util/chkPath.mjs'
 import { normalizeUnit, barTimeOf } from '../cfg.mjs'
 import { ensureFolder } from '../util/fsx.mjs'
 import relationOf from './pathRelation.mjs'
@@ -122,7 +123,7 @@ let pkgVersionOf = (name) => {
  * @param {String} [opt.mode='verify'] 輸入模式'verify'、'dry'或'write'
  * @param {String} [opt.fdIn] 輸入策略庫資料夾，預設cfg.fds.strategies
  * @param {String} [opt.fdOut] 輸入write模式之輸出資料夾(必填；不可與fdIn同夾或互為上下層)
- * @param {String} [opt.fdReport] 輸入續跑紀錄與統計之資料夾(不可等於或位於fdIn、fdOut之內)，預設cfg.fds.meta/recompute
+ * @param {String} [opt.fdReport] 輸入續跑紀錄與統計之資料夾(不可等於或位於fdIn、fdOut之內)，預設cfg.fds.meta/recompute；fdIn、fdOut、fdReport給了而非字串或含NUL字元即throw固定訊息(`invalid opt.<名稱>: must …`，不含輸入值)，fdReport或fdOut無法建立(含為目錄連結者)即throw固定訊息(見src/util/fsx.mjs)
  * @param {Number|String} [opt.uIni] 輸入目標研究用本金(統計超過者之基準，只列不判；有效正數，數字或數字字串，通過即轉為數值)，預設cfg.settings.uIni(dry與write用)
  * @param {Object} [opt.unit] 輸入目標基礎單位{rule,buffer,units}(rule須記asOf與source；rule三欄、buffer、units之數字字串經normalizeUnit檢測後轉為數值，策略檔落地皆為數值)，預設cfg.settings.unit(dry與write必須有其一；給予時優先)
  * @param {Number|String} [opt.thEqYr] 輸入策略檔未記門檻時所用之入庫門檻(等效年化比例，有效數字，數字或數字字串，通過即轉為數值)；未給時無門檻者不計入跨門檻
@@ -156,8 +157,8 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     }
 
     //fdIn
-    let fdIn = get(opt, 'fdIn', '')
-    fdIn = isestr(fdIn) ? path.resolve(fdIn) : cfg.fds.strategies
+    let vIn = pathOptOf(get(opt, 'fdIn'), 'opt.fdIn')
+    let fdIn = vIn !== null ? path.resolve(vIn) : cfg.fds.strategies
     if (!fs.existsSync(fdIn) || !fs.statSync(fdIn).isDirectory()) {
         throw new Error(`invalid opt.fdIn: must be an existing folder`)
     }
@@ -213,19 +214,18 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     }
     let stopOnError = mode === 'write' ? true : get(opt, 'stopOnError', false) === true
 
-    //fdOut, write須明給(不提供原地寫回)
-    let fdOut = null
-    if (mode === 'write') {
-        fdOut = get(opt, 'fdOut', '')
-        if (!isestr(fdOut)) {
-            throw new Error(`invalid opt.fdOut: must be a folder path string when mode is write (another folder; in-place write is not provided)`)
-        }
-        fdOut = path.resolve(fdOut)
+    //fdOut, write須明給(不提供原地寫回); 其他模式不用(給了亦檢)
+    let vOut = get(opt, 'fdOut', '')
+    if (mode === 'write' && !isestr(vOut)) {
+        throw new Error(`invalid opt.fdOut: must be a folder path string when mode is write (another folder; in-place write is not provided)`)
     }
+    vOut = pathOptOf(vOut, 'opt.fdOut')
+    let fdOut = mode === 'write' ? path.resolve(vOut) : null
 
     //fdReport
-    let fdReport = get(opt, 'fdReport', '')
-    fdReport = isestr(fdReport) ? path.resolve(fdReport) : path.resolve(cfg.fds.meta, 'recompute')
+    let vReport = pathOptOf(get(opt, 'fdReport'), 'opt.fdReport')
+    let fdReport = vReport !== null ? path.resolve(vReport) : path.resolve(cfg.fds.meta, 'recompute')
+    let nameReport = vReport !== null ? 'opt.fdReport' : 'cfg.fds.meta'
 
     //checkFolders, 三夾之關係: fdOut不得與fdIn同夾或互為上下層(含別名); fdReport不得等於或位於fdIn、fdOut之內
     //  寫入前檢一次, 建立fdOut之後再檢一次(此時fdOut已存在, 目錄本體之比對才生效, 並封住檢查之後才被建成連結之先查後做)
@@ -275,7 +275,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     let isFull = selected.length === all.length
 
     //lock, 同一fdReport只容一個執行中之重算(原子建立; 殘留者以改名接手; 見recomputeLock.mjs)
-    ensureFolder(fdReport)
+    ensureFolder(fdReport, nameReport)
     let lock = acquireRecomputeLock(fdReport, { mode }, get(hooks, 'lock', {}))
     let staleLock = lock.staleLock
 
@@ -424,7 +424,13 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
             if (isfun(hooks.beforeEnsureFdOut)) {
                 hooks.beforeEnsureFdOut()
             }
-            ensureFolder(fdOut)
+            try {
+                ensureFolder(fdOut, 'opt.fdOut')
+            }
+            catch (err) {
+                checkFolders() //建不出之原因為檢查後被換成指向來源夾之連結者, 回報夾關係之訊息
+                throw err
+            }
             checkFolders() //建立後再核一次(目錄本體之比對此時才生效)
             for (let f of fs.readdirSync(fdOut)) {
                 if (f.endsWith('.tmp-recompute')) {

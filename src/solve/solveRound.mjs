@@ -14,6 +14,7 @@ import makeFastEngine from './fastEngine.mjs'
 import { filterKeysCloseOnly } from '../params/keysCloseOnly.mjs'
 import { makeOtt } from '../util/ott.mjs'
 import { ensureFolder } from '../util/fsx.mjs'
+import pathOptOf from '../util/chkPath.mjs'
 import { barTimeOf } from '../cfg.mjs'
 import { basisPendingOf, commitBasis } from '../util/basis.mjs'
 
@@ -128,9 +129,9 @@ let prepareSolve = async (cfg, opt = {}) => {
     }
 
     //fdStrategies
-    let fdStrategies = get(opt, 'fdStrategies', '')
-    fdStrategies = isestr(fdStrategies) ? path.resolve(fdStrategies) : cfg.fds.strategies
-    ensureFolder(fdStrategies)
+    let vSt = pathOptOf(get(opt, 'fdStrategies'), 'opt.fdStrategies')
+    let fdStrategies = vSt !== null ? path.resolve(vSt) : cfg.fds.strategies
+    ensureFolder(fdStrategies, vSt !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
 
     //keysNoData, 訓練期(各方向終點取最早者)內無數據之因子: 長期別之指標(根數多者, 如根數180之adx; 根數為本, 其時間跨度隨每根時長而變)之序列起點可能晚於訓練期終點,
     //  w-data-tdprovide對區間內無資料之key會throw, 隨機挑到即整輪失敗, 故於準備期算出並由下列過濾函數剔除(estimPicks自列全部key, 須經過濾函數才生效)

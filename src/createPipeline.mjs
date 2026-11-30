@@ -1,6 +1,5 @@
 import path from 'path'
 import get from 'lodash-es/get.js'
-import isestr from 'wsemi/src/isestr.mjs'
 import readStrategies from 'w-trade-solve/src/readStrategies.mjs'
 import normalizeCfg from './cfg.mjs'
 import fetchBinance from './data/fetchBinance.mjs'
@@ -12,6 +11,7 @@ import sweepPairs from './sweep/sweepPairs.mjs'
 import { createSolver, solve } from './solve/solve.mjs'
 import recomputeStrategies from './recompute/recomputeStrategies.mjs'
 import { readJsonOr, listJsonKeys, countJson } from './util/fsx.mjs'
+import pathOptOf from './util/chkPath.mjs'
 
 
 /**
@@ -19,6 +19,7 @@ import { readJsonOr, listJsonKeys, countJson } from './util/fsx.mjs'
  *
  * 階段: fetchData(幣安抓取) → buildOhlc(整理K線序列) → buildParams(計算因子序列) → buildCache(先觸快取) → sweepSingle/sweepPairs(因子普測) 與 solve/createSolver(最佳化求解擴建策略庫)；另有recomputeStrategies(既有策略庫改以基礎單位重算摘要, 不重新求解)
  * prepare(opt)依序執行fetchData(僅source為'binance'且opt.fetch不為false時)、buildOhlc、buildParams、buildCache(opt.cache為false時略過)，各階段選項由opt.fetchOpt、opt.ohlcOpt、opt.paramsOpt、opt.cacheOpt傳入，回傳{fetch?,ohlc,params,cache?}
+ * readStrategies(fd, opt)與countStrategies(fd)之fd未給(undefined、null或空字串)取策略庫資料夾，給了而非字串或含NUL字元即throw
  *
  * @function
  * @param {Object} cfgIn 輸入設定物件(見normalizeCfg)
@@ -34,7 +35,10 @@ let createPipeline = (cfgIn) => {
 
     let cfg = normalizeCfg(cfgIn)
 
-    let fdOf = (fd, def) => (isestr(fd) ? path.resolve(fd) : def)
+    let fdOf = (fd, def) => { //readStrategies、countStrategies之資料夾: 未給取預設, 給了而非字串或含NUL即throw
+        let v = pathOptOf(fd, 'fd')
+        return v !== null ? path.resolve(v) : def
+    }
 
     let prepare = async (opt = {}) => {
         let r = {}
