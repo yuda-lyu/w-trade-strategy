@@ -4,6 +4,7 @@ import path from 'path'
 import { getIntervalPlan } from 'w-dwdata-binance/src/intervals.mjs'
 import normalizeCfg, { rawKeyOf } from '../src/cfg.mjs'
 import fetchBinance from '../src/data/fetchBinance.mjs'
+import createPipeline from '../src/createPipeline.mjs'
 import buildOhlc from '../src/data/buildOhlc.mjs'
 import { makeOtt } from '../src/util/ott.mjs'
 import { buildFdTmp } from './tools/synthKit.mjs'
@@ -326,6 +327,116 @@ describe('api-fetchBinance(與w-dwdata-binance之對接)', function() {
         let ro = await buildOhlc(c)
         assert.ok(ro.nPrice >= 50, `${ro.nPrice}`)
         assert.ok(!('gaps' in ro)) //4hr不判定期間內之洞、不加欄
+    })
+
+    //opt.proxy已移除(TS-37; w-dwdata-binance 1.0.82起以執行環境內建之fetch送出, 代理為行程層級之設定: NODE_USE_ENV_PROXY=1加HTTPS_PROXY): 給了(undefined與null以外之任何值, 含讀取拋錯)即以固定訊息拒收,
+    //  先於任何連網、建夾、寫檔; 由本函數自行拒收(不轉交、不忽略: 忽略會使請求靜默改為直連); 與下載套件之訊息同一句(使用端不論由哪一層拒收皆得同一指引)
+    let MSG_PROXY = 'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'
+    let secretOf = 'pw-x9Z' //混入輸入值中之標記字串: 訊息不得回顯輸入值(K9)
+
+    it('opt.proxy已移除(R1): 給了(undefined與null以外之任何值, 含舊版未給時之預設空物件)即以固定訊息reject, 訊息不含輸入值; 先於任何連網、建夾、寫檔', async function() {
+        this.timeout(120000)
+        let tz = 'Asia/Taipei'
+        let dayStart = makeOtt(tz)().add(-3, 'day').format('YYYY-MM-DD')
+        let c = normalizeCfg({ root: path.resolve(fdTmp, 'proxyGiven'), name: 'TST', symbol: 'TSTUSDT', interval: '4hr', timeZone: tz, dayStart })
+        assert.ok(!fs.existsSync(c.root), '前提: 工作根尚不存在(任何建夾與寫檔皆可由其出現察覺)')
+        let vals = [
+            { host: 'proxy.example', port: 8080 },
+            { protocol: 'http', host: 'proxy.example', port: 8080, auth: { username: 'u', password: secretOf } },
+            {}, //舊版未給proxy時傳給下載套件之預設值, 亦屬給了
+            [],
+            '',
+            'http://proxy.example:8080',
+            `http://u:${secretOf}@proxy.example:8080`,
+            0,
+            8080,
+            NaN,
+            false,
+            true,
+            1n,
+            Symbol('p'),
+            () => {},
+        ]
+        ex.reqs = []
+        let nHit = 0
+        for (let v of vals) {
+            await assert.rejects(fetchBinance(c, { endpointPrice: epOf('price'), endpointIndex: epOf('index'), proxy: v }), (e) => {
+                nHit += 1
+                return e instanceof Error && e.message === MSG_PROXY
+            }, `proxy為${typeof v}時須以固定訊息reject`)
+        }
+        assert.strictEqual(nHit, vals.length)
+        assert.strictEqual(ex.reqs.length, 0, '先於任何連網')
+        assert.ok(!fs.existsSync(c.root), '先於任何建夾與寫檔')
+    })
+
+    it('opt.proxy已移除(R2): 讀取拋錯(存取器)亦視為給了, 以固定訊息reject, 不外漏該錯誤之訊息; 先於任何連網、建夾、寫檔', async function() {
+        this.timeout(120000)
+        let tz = 'Asia/Taipei'
+        let dayStart = makeOtt(tz)().add(-3, 'day').format('YYYY-MM-DD')
+        let c = normalizeCfg({ root: path.resolve(fdTmp, 'proxyGetter'), name: 'TST', symbol: 'TSTUSDT', interval: '4hr', timeZone: tz, dayStart })
+        let o = { endpointPrice: epOf('price'), endpointIndex: epOf('index') }
+        let nGet = 0
+        Object.defineProperty(o, 'proxy', {
+            enumerable: true,
+            get() {
+                nGet += 1
+                throw new Error(`boom ${secretOf}`)
+            },
+        })
+        ex.reqs = []
+        await assert.rejects(fetchBinance(c, o), (e) => e instanceof Error && e.message === MSG_PROXY)
+        assert.ok(nGet >= 1, '前提: 存取器確實被讀取')
+        assert.strictEqual(ex.reqs.length, 0)
+        assert.ok(!fs.existsSync(c.root))
+    })
+
+    it('opt.proxy已移除(R3): 由本函數自行拒收, 不轉交下載套件——先於本函數之其他檢測(cfg之取得方式不合時仍是此訊息; 同一cfg未給proxy時則為該檢測之錯誤)', async function() {
+        this.timeout(120000)
+        let tz = 'Asia/Taipei'
+        let dayStart = makeOtt(tz)().add(-3, 'day').format('YYYY-MM-DD')
+        let c = normalizeCfg({ root: path.resolve(fdTmp, 'proxyOrder'), name: 'TST', symbol: 'TSTUSDT', interval: '4hr', timeZone: tz, dayStart })
+        let bad = { ...c, aggregateFrom: '7hr' } //正規化後再改為下載套件不收之取得方式, 使rawPlanOf拋錯(前提見下)
+        let o = { endpointPrice: epOf('price'), endpointIndex: epOf('index') }
+        ex.reqs = []
+        let eBad = await fetchBinance(bad, o).then(() => null, (e) => e)
+        assert.ok(eBad instanceof Error && eBad.message !== MSG_PROXY && /aggregateFrom/.test(eBad.message), '前提: 此cfg於未給proxy時為取得方式之錯誤')
+        for (let v of [{}, { host: 'proxy.example', port: 8080 }, 'http://proxy.example:8080', false]) {
+            await assert.rejects(fetchBinance(bad, { ...o, proxy: v }), (e) => e instanceof Error && e.message === MSG_PROXY)
+        }
+        assert.strictEqual(ex.reqs.length, 0)
+        assert.ok(!fs.existsSync(c.root))
+    })
+
+    it('opt.proxy已移除(R4): 管線之兩個呼叫點(fetchData、prepare之fetchOpt)皆原樣拒收, prepare不進入其後之階段', async function() {
+        this.timeout(120000)
+        let tz = 'Asia/Taipei'
+        let dayStart = makeOtt(tz)().add(-3, 'day').format('YYYY-MM-DD')
+        let pl = createPipeline({ root: path.resolve(fdTmp, 'proxyPipe'), name: 'TST', symbol: 'TSTUSDT', interval: '4hr', timeZone: tz, dayStart })
+        let o = { endpointPrice: epOf('price'), endpointIndex: epOf('index'), proxy: { host: 'proxy.example', port: 8080 } }
+        ex.reqs = []
+        await assert.rejects(pl.fetchData(o), (e) => e instanceof Error && e.message === MSG_PROXY)
+        await assert.rejects(pl.prepare({ fetchOpt: o }), (e) => e instanceof Error && e.message === MSG_PROXY)
+        assert.strictEqual(ex.reqs.length, 0)
+        assert.ok(!fs.existsSync(pl.cfg.root), '先於任何建夾與寫檔(prepare未進入buildOhlc)')
+    })
+
+    it('opt.proxy未給(R5): undefined與null視為未給, 照常下載至假交易所(請求只有4h, 資料夾與回傳同未給時)', async function() {
+        this.timeout(120000)
+        let tz = 'Asia/Taipei'
+        let dayStart = makeOtt(tz)().add(-3, 'day').format('YYYY-MM-DD')
+        let nHit = 0
+        for (let [name, extra] of [['undef', { proxy: undefined }], ['null', { proxy: null }], ['absent', {}]]) {
+            let c = normalizeCfg({ root: path.resolve(fdTmp, `proxyNone_${name}`), name: 'TST', symbol: 'TSTUSDT', interval: '4hr', timeZone: tz, dayStart })
+            ex.reqs = []
+            let r = await fetchBinance(c, { endpointPrice: epOf('price'), endpointIndex: epOf('index'), ...extra })
+            assert.ok(ex.reqs.length > 0 && ex.reqs.every((v) => v.interval === '4h'), name)
+            assert.ok(Array.isArray(r.price.items) && r.price.items.length > 0 && r.index !== null && Array.isArray(r.index.items), name)
+            assert.deepStrictEqual(fs.readdirSync(path.resolve(c.fds.raw, 'TST', 'price')), ['4hr'], name)
+            assert.ok(fs.readdirSync(path.resolve(c.fds.raw, 'TST', 'price', '4hr')).length > 0, name)
+            nHit += 1
+        }
+        assert.strictEqual(nHit, 3)
     })
 
     it('須合併而timeZone有日光節約、aggregateFrom無效、或非幣安來源給aggregateFrom: 於normalizeCfg即throw(先於任何連網); 下載套件之錯誤原樣上拋(與其getIntervalPlan同一訊息)', function() {

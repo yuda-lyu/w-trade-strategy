@@ -1,7 +1,6 @@
 import path from 'path'
 import get from 'lodash-es/get.js'
 import isestr from 'wsemi/src/isestr.mjs'
-import iseobj from 'wsemi/src/iseobj.mjs'
 import isp0int from 'wsemi/src/isp0int.mjs'
 import saveData from 'w-dwdata-binance/src/saveData.mjs'
 import { rawPlanOf } from '../cfg.mjs'
@@ -22,6 +21,9 @@ let ENDPOINT_PRICE = 'https://api.binance.com/api/v3/klines'
  */
 let ENDPOINT_INDEX = 'https://www.binance.com/fapi/v1/premiumIndexKlines'
 
+//已移除之opt.proxy給了時之固定訊息(同下載套件w-dwdata-binance之訊息, 不含輸入值; 不匯出)
+let MSG_PROXY = 'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY'
+
 
 /**
  * 由幣安抓取K線數據(現貨價格與溢價指數)並以分段csv儲存至cfg.fds.raw
@@ -36,7 +38,7 @@ let ENDPOINT_INDEX = 'https://www.binance.com/fapi/v1/premiumIndexKlines'
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {String} [opt.endpointPrice] 輸入價格K線端點，預設幣安現貨klines
  * @param {String} [opt.endpointIndex] 輸入溢價指數K線端點，預設幣安premiumIndexKlines
- * @param {Object} [opt.proxy={}] 輸入axios proxy設定
+ * @param {*} [opt.proxy] 已移除，給了(undefined與null以外之任何值，含讀取拋錯)即reject`invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`(固定訊息、不含輸入值，先於任何連網、建夾、寫檔；不轉交下載套件、不忽略)。下載套件以執行環境內建之fetch送出請求，代理改為行程層級之設定：以環境變數NODE_USE_ENV_PROXY=1(Node 24)或啟動參數--use-env-proxy啟用，再以HTTPS_PROXY、HTTP_PROXY指定代理、NO_PROXY指定不經代理之主機；未啟用時不理會HTTPS_PROXY等變數
  * @param {Integer} [opt.timeBudget=0] 輸入每次呼叫處理舊分段之時間上限毫秒數，0代表不限
  * @param {Integer} [opt.timeGrace] 輸入名目收棒後之寬限毫秒數，未給時採saveData預設
  * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示log布林值
@@ -53,6 +55,20 @@ let fetchBinance = async (cfg, opt = {}) => {
         throw new Error(`cfg.source非'binance', 外部數據請直接呼叫buildOhlc`)
     }
 
+    //opt.proxy已移除(下載套件改以執行環境內建之fetch送出, 代理為行程層級之設定): 給了(undefined與null以外之任何值, 含讀取拋錯)即拒收, 先於任何連網、建夾、寫檔
+    //本函數自行拒收, 不轉交下載套件(不依賴其拒收, 其他版本不拒時仍不致靜默直連), 亦不忽略(忽略會使使用端誤以為已經由代理)
+    let proxyGiven = false
+    try {
+        let proxy = get(opt, 'proxy')
+        proxyGiven = proxy !== undefined && proxy !== null
+    }
+    catch (err) {
+        proxyGiven = true
+    }
+    if (proxyGiven) {
+        throw new Error(MSG_PROXY)
+    }
+
     let endpointPrice = get(opt, 'endpointPrice', '')
     if (!isestr(endpointPrice)) {
         endpointPrice = ENDPOINT_PRICE
@@ -66,8 +82,6 @@ let fetchBinance = async (cfg, opt = {}) => {
         dayStart: cfg.dayStart,
         timeZone: cfg.timeZone,
         fdData: cfg.fds.raw,
-        proxy: iseobj(get(opt, 'proxy')) ? opt.proxy : {},
-        useConvertToCsv: true,
         useShowLog: get(opt, 'useShowLog', false) === true,
     }
     if (isp0int(get(opt, 'timeBudget'))) {

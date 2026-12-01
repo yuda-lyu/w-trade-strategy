@@ -13,7 +13,7 @@ import { chkPathStr } from './chkPath.mjs'
 
 
 /**
- * 資料夾不存在則建立；無法建立(含該路徑為檔案、目錄連結等非實體資料夾)即throw `invalid <name>: must allow creating the folder`(系統錯誤碼於err.code，訊息不含路徑)
+ * 資料夾不存在則建立；無法建立(含該路徑為檔案、目錄連結等非實體資料夾)即throw `invalid <name>: must allow creating the folder`(系統錯誤時其錯誤碼於err.code，建夾前之預檢拒收(該路徑為檔案、目錄連結等)無code；訊息不含路徑)
  *
  * @function
  * @param {String} fd 輸入資料夾路徑字串
@@ -59,7 +59,7 @@ let readJsonOr = (fp, def = null) => {
 /**
  * 寫出json檔(自動建立上層資料夾；以暫存檔改名寫入，失敗時不留寫一半之檔與暫存檔，既有檔內容不變)
  *
- * 上層資料夾無法建立即throw `invalid <name>: must allow creating the folder`；寫入失敗(含資料非物件或陣列、無法序列化)即throw `invalid <name>: must allow writing files`；系統錯誤碼於err.code，訊息不含路徑
+ * 上層資料夾無法建立即throw `invalid <name>: must allow creating the folder`；寫入失敗(含資料非物件或陣列、無法序列化、目標為資料夾或連結等非檔案)即throw `invalid <name>: must allow writing files`；系統錯誤時其錯誤碼於err.code，寫入前之預檢拒收(如目標為資料夾、連結，或資料無法序列化)無code；訊息不含路徑
  *
  * @function
  * @param {String} fp 輸入檔案路徑字串
@@ -188,7 +188,7 @@ let countJson = (fd) => {
 /**
  * 清空資料夾內全部檔案與子資料夾(不存在則建立)
  *
- * 只刪除實體資料夾(不跟進目錄連結)；該路徑為檔案、目錄連結等非實體資料夾或刪除失敗即throw `invalid <name>: must allow cleaning the folder`，清除後無法建立即throw `invalid <name>: must allow creating the folder`；系統錯誤碼於err.code，訊息不含路徑
+ * 只刪除實體資料夾(不跟進目錄連結)；該路徑為檔案、目錄連結等非實體資料夾或刪除失敗即throw `invalid <name>: must allow cleaning the folder`，清除後無法建立即throw `invalid <name>: must allow creating the folder`；系統錯誤時其錯誤碼於err.code，刪除前之預檢拒收(該路徑為檔案、目錄連結等非實體資料夾)無code；訊息不含路徑
  *
  * @function
  * @param {String} fd 輸入資料夾路徑字串
