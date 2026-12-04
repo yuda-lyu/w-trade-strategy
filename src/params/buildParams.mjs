@@ -18,6 +18,7 @@ import { chkIntervalSec, INTERVAL_SEC_BASE } from 'w-data-trade/src/resolvePerio
 import CATALOG from './catalog.mjs'
 import { ensureFolder, readJsonOr, writeJson, listJsonKeys, removeEmptyArrayJsons, nowIso } from '../util/fsx.mjs'
 import { checkBasis, commitBasis } from '../util/basis.mjs'
+import { chkWallClockBound } from '../util/wallClock.mjs'
 
 
 /**
@@ -425,7 +426,7 @@ let nmByPeriodOf = (periods, nmStat) => {
  * @param {Array} [opt.exclude] 輸入排除之定義id陣列
  * @param {Object} [opt.calcs] 輸入method對應之自訂計算函數物件，簽章(arr, keyIn, optMethod) => rrs(各期{period,len,vs})
  * @param {Object} [opt.series] 輸入外部序列物件{key:[{time,param}]}(值亦可為async (cfg, key) => 陣列之函數)，直接寫入param資料夾
- * @param {String|Object} [opt.nmPeriod] 輸入nm與index側校正之統計期間(指標值取入統計之時間窗，指標仍以全部K線計算)，'all'為全部，物件為{timeStart,timeEnd}，預設cfg.train
+ * @param {String|Object} [opt.nmPeriod] 輸入nm與index側校正之統計期間(指標值取入統計之時間窗，指標仍以全部K線計算)，'all'為全部，物件為{timeStart,timeEnd}，預設cfg.train；物件之timeStart、timeEnd落在cfg.timeZone之空窗或重複之小時即throw `invalid opt.nmPeriod.<timeStart|timeEnd>: must not be in a skipped or repeated hour of cfg.timeZone`(先於口徑標記、建夾與讀檔)
  * @param {String} [opt.nmScope='key'] 輸入nm之範圍，'key'為同一輸出欄之各期別共用一組，'period'為各期別各自一組(凍結於meta，見上)，預設'key'
  * @param {String} [opt.nmStat='meanStd'] 輸入nm之統計取法，'meanStd'為平均與標準差，'medianIqr'為中位數與(q75 − q25) ÷ 1.349(凍結於meta，見上)，預設'meanStd'
  * @param {Boolean} [opt.calibrateIndex=true] 輸入是否校正index側optMethod布林值
@@ -449,6 +450,14 @@ let buildParams = async (cfg, opt = {}) => {
 
     //nmScopeOpt, nmStatOpt, 選項檢核(先於任何建夾與寫檔; 給了而無效即throw, 未給為null)
     let { nmScope: nmScopeOpt, nmStat: nmStatOpt } = resolveNmOpt(opt)
+
+    //nmPeriodOpt, opt.nmPeriod只讀一次; 給了物件時先取其timeStart、timeEnd之快照(各只讀一次, 檢核之值即使用之值), 其界線先檢牆鐘(落在cfg.timeZone之空窗或重複之小時即throw, 訊息不含輸入值; 先於口徑標記、建夾與讀檔; 其餘寫法之檢核仍於resolveNmPeriod)
+    let nmPeriodOpt = get(opt, 'nmPeriod', null)
+    if (iseobj(nmPeriodOpt)) {
+        nmPeriodOpt = { timeStart: nmPeriodOpt.timeStart, timeEnd: nmPeriodOpt.timeEnd }
+        chkWallClockBound(nmPeriodOpt.timeStart, cfg.timeZone, 'opt.nmPeriod.timeStart')
+        chkWallClockBound(nmPeriodOpt.timeEnd, cfg.timeZone, 'opt.nmPeriod.timeEnd')
+    }
 
     //basisWrite, 工作根之口徑檢查(先於任何建夾與寫檔; 不一致或無標記而已有產物即throw), 須寫標記者於計算前寫入
     let basisWrite = checkBasis(cfg, 'params')
@@ -561,7 +570,7 @@ let buildParams = async (cfg, opt = {}) => {
         }
     }
     let nmUseNew = nmScope !== 'key' || nmStat !== 'meanStd'
-    let nmPeriodWant = resolveNmPeriod(cfg, opt)
+    let nmPeriodWant = resolveNmPeriod(cfg, { nmPeriod: nmPeriodOpt })
     let nmPeriod = meta.nmPeriod ? meta.nmPeriod : nmPeriodWant
     if (meta.nmPeriod && nmPeriodWant && (meta.nmPeriod.timeStart !== nmPeriodWant.timeStart || meta.nmPeriod.timeEnd !== nmPeriodWant.timeEnd)) {
         log(`沿用meta凍結之nm期間[${meta.nmPeriod.timeStart}~${meta.nmPeriod.timeEnd}](本次指定[${nmPeriodWant.timeStart}~${nmPeriodWant.timeEnd}]未採, 須opt.recalibrate才重算)`)

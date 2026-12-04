@@ -159,7 +159,9 @@ let normalizeExternal = (arr, cointpe) => {
 
 
 /**
- * 依週期判斷K線是否已收(開盤時間+週期 <= 現在)
+ * 依週期判斷K線是否已收(開盤時刻之epoch毫秒+週期秒數×1000 <= 現在之epoch毫秒)
+ *
+ * 以時間函數之valueOf()(epoch毫秒)加減後比較，不經dayjs物件之加減(其跨主機時區之日光節約切換者偏移)，故與主機時區無關；time無效者valueOf為NaN而判為未收
  *
  * @function
  * @param {Function} ott 輸入時間函數(makeOtt之回傳)
@@ -175,7 +177,7 @@ let normalizeExternal = (arr, cointpe) => {
  *
  */
 let isBarComplete = (ott, time, intervalSec) => {
-    return ott(time).add(intervalSec, 'second').valueOf() <= ott().valueOf()
+    return ott(time).valueOf() + intervalSec * 1000 <= ott().valueOf() //epoch毫秒加秒後比較(與主機時區無關)
 }
 
 
@@ -247,7 +249,7 @@ let checkBarGrid = (ott, arr, cfg, cointpe, t0 = null) => {
 /**
  * 列出K線序列於期間內(首末根之間)之洞: 相鄰兩根之時差大於每根秒數者
  *
- * 各洞記{time,bars}，time為洞內第1根缺漏之開盤時刻(依cfg.timeZone之字串)，bars為缺漏之根數；尾端(晚於最末一根)不屬期間內，不列
+ * 各洞記{time,bars}，time為洞內第1根缺漏之開盤時刻(前一根之epoch毫秒加每根秒數，再以時間函數轉回cfg.timeZone之牆鐘字串；與主機時區無關，日光節約結束之重疊標籤以較早之時刻辨識)，bars為缺漏之根數；尾端(晚於最末一根)不屬期間內，不列
  *
  * @function
  * @param {Function} ott 輸入時間函數(makeOtt之回傳)
@@ -267,10 +269,10 @@ let gapsOf = (ott, arr, intervalSec) => {
     let step = intervalSec * 1000
     let rs = []
     for (let i = 1; i < arr.length; i++) {
-        let t0 = ott(arr[i - 1][KEY_TIME])
-        let n = Math.round((ott(arr[i][KEY_TIME]).valueOf() - t0.valueOf()) / step) - 1
+        let t0 = ott(arr[i - 1][KEY_TIME]).valueOf()
+        let n = Math.round((ott(arr[i][KEY_TIME]).valueOf() - t0) / step) - 1
         if (n > 0) {
-            rs.push({ time: t0.add(intervalSec, 'second').format('YYYY-MM-DDTHH:mm:ss'), bars: n })
+            rs.push({ time: ott(t0 + step).format('YYYY-MM-DDTHH:mm:ss'), bars: n }) //epoch毫秒加秒後轉回目標時區之標籤(與主機時區無關)
         }
     }
     return rs

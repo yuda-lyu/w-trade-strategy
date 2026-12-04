@@ -6,7 +6,6 @@ import calcOrdersSummarySimple from 'w-trade-backtest/src/calcOrdersSummarySimpl
 import loadKLinesTpSl from 'w-trade-backtest/src/loadKLinesTpSl.mjs'
 import calcOS from './calcOrdersStability.mjs'
 import { eqYrOf } from './common.mjs'
-import { makeOtt } from '../util/ott.mjs'
 
 
 //雙因子普測之worker核心工廠(設定由sc注入)
@@ -30,7 +29,6 @@ let createCore = (init) => {
 
     let sc = init.sc
     let p2data = init.p2data
-    let ott = makeOtt(sc.timeZone)
     let tbl = loadKLinesTpSl(sc.fpCache)
 
     let trTimes = Object.keys(tbl.bars).filter((t) => t >= sc.tr.ts && t <= sc.tr.te)
@@ -149,7 +147,7 @@ let createCore = (init) => {
                 let entTimes = entIdx.map((k) => times[k])
                 for (let tpsl of candTpsls) {
                     let orders = tbl.ordersFromBars(mode, tpsl, entTimes, optOrders)
-                    let sm = calcOrdersSummarySimple(ott, sc.uIni, orders, sc.tr.ts, sc.tr.te, { skipSort: true, ...(sc.barTime || {}) }) //給時間口徑時依之計回測天數
+                    let sm = calcOrdersSummarySimple(sc.uIni, orders, sc.tr.ts, sc.tr.te, { skipSort: true, ...(sc.barTime || {}) }) //給時間口徑時依之計回測天數; w-trade-backtest >= 1.1.71無ott參數
                     if (sm.numTradeFin <= numTradeFinMin) {
                         continue
                     }

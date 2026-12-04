@@ -72,11 +72,14 @@ let sweepCfgOf = (cfg, opt = {}) => {
     if (fpCache === null) {
         fpCache = fpCacheOf(cfg)
     }
+
+    //ott, 時間函數(cfg.timeZone無效即拋, 先於查檔)
+    let ott = makeOtt(cfg.timeZone)
+
     if (!fsIsFile(fpCache)) {
         throw new Error(`尚無先觸快取檔[${fpCache}], 請先執行buildCache`)
     }
 
-    let ott = makeOtt(cfg.timeZone)
     let barsPerDay = 86400 / cfg.intervalSec
 
     let tpsls = get(opt, 'tpsls', null)
@@ -118,7 +121,7 @@ let sweepCfgOf = (cfg, opt = {}) => {
         keyOhlc: cfg.keyOhlc,
         timeZone: cfg.timeZone,
         tr: { ts: cfg.train.timeStart, te: cfg.train.timeEnd },
-        exitCut: ott(cfg.train.timeEnd).add(cfg.intervalSec, 'second').format('YYYY-MM-DDTHH:mm:ss'), //訓練窗出場裁切點=訓練期終點之下一根
+        exitCut: ott(ott(cfg.train.timeEnd).valueOf() + cfg.intervalSec * 1000).format('YYYY-MM-DDTHH:mm:ss'), //訓練窗出場裁切點=訓練期終點之下一根(終點之epoch毫秒加每根秒數, 再轉回cfg.timeZone之牆鐘標籤; 與主機時區無關; 日光節約結束之重疊標籤以較早之時刻辨識, 故終點落在重複之小時內者下一根之標籤可與終點相同或更早(每根短於1小時); 終點落在空窗者往後推移, 見README〈限制與注意〉)
         tpsls,
         thsLong,
         thsShort,

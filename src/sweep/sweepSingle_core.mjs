@@ -6,7 +6,6 @@ import calcOrdersSummarySimple from 'w-trade-backtest/src/calcOrdersSummarySimpl
 import loadKLinesTpSl from 'w-trade-backtest/src/loadKLinesTpSl.mjs'
 import calcOS from './calcOrdersStability.mjs'
 import { eqYrOf } from './common.mjs'
-import { makeOtt } from '../util/ott.mjs'
 
 
 //單因子普測之worker核心工廠(設定由sc注入)
@@ -32,7 +31,6 @@ import { makeOtt } from '../util/ott.mjs'
  */
 let createCore = (sc) => {
 
-    let ott = makeOtt(sc.timeZone)
     let tbl = loadKLinesTpSl(sc.fpCache)
 
     //trTimes, 訓練期bar時間(升序)
@@ -92,7 +90,7 @@ let createCore = (sc) => {
     let evalCfg = (arr, mode, sym, th, tpsl) => {
         let entryTimes = entryTimesOf(arr, sym, th)
         let orders = tbl.ordersFromBars(mode, tpsl, entryTimes, optOrders)
-        let sm = sc.barTime ? calcOrdersSummarySimple(ott, sc.uIni, orders, sc.tr.ts, sc.tr.te, { ...sc.barTime }) : calcOrdersSummarySimple(ott, sc.uIni, orders, sc.tr.ts, sc.tr.te) //給時間口徑時依之計回測天數(未給時與既有之呼叫相同)
+        let sm = sc.barTime ? calcOrdersSummarySimple(sc.uIni, orders, sc.tr.ts, sc.tr.te, { ...sc.barTime }) : calcOrdersSummarySimple(sc.uIni, orders, sc.tr.ts, sc.tr.te) //給時間口徑時依之計回測天數(未給時與既有之呼叫相同); w-trade-backtest >= 1.1.71無ott參數
         let eqYr = eqYrOf(sm)
         let nFin = 0
         let nWin = 0

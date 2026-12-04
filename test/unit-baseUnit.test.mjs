@@ -274,7 +274,7 @@ describe('基礎單位(settings.unit)', function() {
                 opt.unit = sc.unit
             }
             let orders = tbl.ordersFromBars(s.mode, Math.round(s.settings.rTakeProfit * 100), ent, opt)
-            return { orders, summary: calcOrdersSummarySimple(makeOtt(c.timeZone), sc.uIni, orders, sc.tr.ts, sc.tr.te) }
+            return { orders, summary: calcOrdersSummarySimple(sc.uIni, orders, sc.tr.ts, sc.tr.te) }
         }
 
         //picksOf, 策略檔之識別(檔名、條件、止盈止損)與與本金無關之摘要欄

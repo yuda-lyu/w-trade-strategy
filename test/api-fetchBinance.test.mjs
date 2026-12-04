@@ -140,9 +140,11 @@ describe('api-fetchBinance(與w-dwdata-binance之對接)', function() {
         let ott = makeOtt(tz)
         let dayStart = ott().add(-20, 'day').format('YYYY-MM-DD')
         //兩序列各自之洞數與缺根數、只見於一方者之個數皆取不同之數(價格: 1個洞缺2根; 溢價指數: 3個洞共缺4根; 只見於價格者4、只見於溢價指數者2), 以分辨洞數與缺根數、價格與溢價指數
-        let dP = ott(`${dayStart}T00:00:00`).add(5, 'day') //價格缺此日與次日之各6根4h(合併時該二日不輸出): 1個洞、缺2根
-        let dP2 = dP.add(1, 'day')
-        let dIs = [9, 10, 13, 16].map((n) => ott(`${dayStart}T00:00:00`).add(n, 'day')) //溢價指數缺此4日(各1根4h): 第9、10日相鄰為1個洞缺2根, 第13、16日各1個洞缺1根 = 3個洞共缺4根
+        let d0 = ott(`${dayStart}T00:00:00`).valueOf()
+        let dayOf = (n) => ott(d0 + n * 86400000) //第n日之台北00:00(台北無日光節約, 1日 = 86400000毫秒; 以epoch毫秒加減, 不經dayjs之加減, 與主機時區無關)
+        let dP = dayOf(5) //價格缺此日與次日之各6根4h(合併時該二日不輸出): 1個洞、缺2根
+        let dP2 = dayOf(6)
+        let dIs = [9, 10, 13, 16].map(dayOf) //溢價指數缺此4日(各1根4h): 第9、10日相鄰為1個洞缺2根, 第13、16日各1個洞缺1根 = 3個洞共缺4根
         let fmt = (d) => d.format('YYYY-MM-DDTHH:mm:ss')
         let gapsI = [{ time: fmt(dIs[0]), bars: 2 }, { time: fmt(dIs[2]), bars: 1 }, { time: fmt(dIs[3]), bars: 1 }] //溢價指數之洞清單(洞內第1根缺漏之開盤時刻與缺根數)
         let inDay = (o, d) => o >= d.valueOf() && o < d.valueOf() + 6 * H4

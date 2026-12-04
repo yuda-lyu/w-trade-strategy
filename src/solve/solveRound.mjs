@@ -131,6 +131,10 @@ let prepareSolve = async (cfg, opt = {}) => {
     //fdStrategies
     let vSt = pathOptOf(get(opt, 'fdStrategies'), 'opt.fdStrategies')
     let fdStrategies = vSt !== null ? path.resolve(vSt) : cfg.fds.strategies
+
+    //ott, 時間函數(cfg.timeZone無效即拋, 先於建夾與讀檔)
+    let ott = makeOtt(cfg.timeZone)
+
     ensureFolder(fdStrategies, vSt !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
 
     //keysNoData, 訓練期(各方向終點取最早者)內無數據之因子: 長期別之指標(根數多者, 如根數180之adx; 根數為本, 其時間跨度隨每根時長而變)之序列起點可能晚於訓練期終點,
@@ -190,7 +194,7 @@ let prepareSolve = async (cfg, opt = {}) => {
         counts,
         comps,
         engine,
-        ott: makeOtt(cfg.timeZone),
+        ott,
         fnNorm,
         fnIndex,
         fnVolumn,

@@ -9,17 +9,17 @@ import buildStrategyFastSession from 'w-trade-backtest/src/buildStrategyFastSess
  * session快取以funGetSeries(每輪一個)為錨，每(mode×keys組合)建一次
  *
  * @function
- * @returns {Function} 回傳async函數({ott,strategy,funGetSeries}) => {summary}
+ * @returns {Function} 回傳async函數({strategy,funGetSeries}) => {summary}(w-trade-solve另傳入之ott不讀; w-trade-backtest >= 1.1.71之buildStrategyFastSession無ott參數)
  * @example
  * need test in nodejs.
  *
  * let fast = makeFastEngine()
- * let r = await fast({ ott, strategy, funGetSeries })
+ * let r = await fast({ strategy, funGetSeries })
  * console.log(r.summary.numTrade)
  */
 let makeFastEngine = () => {
     let byFgs = new WeakMap()
-    return async ({ ott, strategy, funGetSeries }) => {
+    return async ({ strategy, funGetSeries }) => {
         let m = byFgs.get(funGetSeries)
         if (!m) {
             m = new Map()
@@ -34,7 +34,7 @@ let makeFastEngine = () => {
             for (let k of new Set(keys)) {
                 serieses[k] = await funGetSeries(k)
             }
-            session = buildStrategyFastSession(ott, { arrOhlc, mode: strategy.mode, serieses })
+            session = buildStrategyFastSession({ arrOhlc, mode: strategy.mode, serieses })
             m.set(sk, session)
         }
         let summary = session.evaluate({

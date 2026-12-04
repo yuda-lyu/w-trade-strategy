@@ -6,6 +6,7 @@ import istime from 'wsemi/src/istime.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import buildKLinesTpSl from 'w-trade-backtest/src/buildKLinesTpSl.mjs'
 import { ensureFolder, readJsonOr, writeJson, nowIso } from '../util/fsx.mjs'
+import { chkWallClockBound } from '../util/wallClock.mjs'
 
 
 /**
@@ -39,8 +40,8 @@ let fpCacheOf = (cfg) => path.resolve(cfg.fds.cache, 'cacheKLinesTpSl.json')
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.ts] 輸入起始時間，預設cfg.timeBegin
- * @param {String} [opt.te] 輸入結束時間，預設K線最末時間
+ * @param {String} [opt.ts] 輸入起始時間，預設cfg.timeBegin；給了而落在cfg.timeZone之空窗或重複之小時即throw `invalid opt.ts: must not be in a skipped or repeated hour of cfg.timeZone`(先於建夾與讀檔)
+ * @param {String} [opt.te] 輸入結束時間，預設K線最末時間；同opt.ts之檢核(`invalid opt.te: …`)
  * @param {Array} [opt.tps=[4,5,6,7,8,9,10]] 輸入止盈止損百分比陣列
  * @param {Array} [opt.modes=['long','short']] 輸入交易方向陣列
  * @param {Boolean} [opt.force=false] 輸入是否強制重建布林值
@@ -53,17 +54,23 @@ let fpCacheOf = (cfg) => path.resolve(cfg.fds.cache, 'cacheKLinesTpSl.json')
  */
 let buildCache = async (cfg, opt = {}) => {
 
+    //opt.ts、opt.te, 給了之牆鐘界線落在cfg.timeZone之空窗或重複之小時即throw(訊息不含輸入值; 先於建夾與讀檔; 非時間字串者照既有改用預設)
+    let tsOpt = get(opt, 'ts', '')
+    let teOpt = get(opt, 'te', '')
+    chkWallClockBound(tsOpt, cfg.timeZone, 'opt.ts')
+    chkWallClockBound(teOpt, cfg.timeZone, 'opt.te')
+
     ensureFolder(cfg.fds.param, 'cfg.fds.param')
     let fpCache = fpCacheOf(cfg)
     let fpMeta = path.resolve(cfg.fds.meta, 'cache.json')
 
     //ts, te
     let ohlcMeta = readJsonOr(path.resolve(cfg.fds.meta, 'ohlc.json'), null)
-    let ts = get(opt, 'ts', '')
+    let ts = tsOpt
     if (!istime(ts)) {
         ts = cfg.timeBegin
     }
-    let te = get(opt, 'te', '')
+    let te = teOpt
     if (!istime(te)) {
         te = get(ohlcMeta, 'timeLast', '')
     }

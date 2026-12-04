@@ -14,6 +14,7 @@ import isday from 'wsemi/src/isday.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
 import pathOptOf, { chkPathStr } from './util/chkPath.mjs'
+import { chkWallClockBound } from './util/wallClock.mjs'
 
 
 /**
@@ -250,6 +251,7 @@ let rawKeyOf = (cfg) => {
  * aggregateFrom(只用於source為'binance')為下載之取得方式, 原樣轉傳w-dwdata-binance之opt.aggregateFrom('none'直接下載原生週期、'auto'不對齊時取能整除且對齊之最大原生週期合併、或基底週期鍵如'4hr'); 未給時一律不傳, 由下載套件之預設('auto')決定, 任何週期鍵同一規則(是否合併與資料夾位置依其getIntervalPlan之判定: 目標之原生格線與timeZone之界線對齊者直接下載, 如台北與UTC之1m～4hr; 不對齊者合併, 如東京與加爾各答之4hr; 須明給'none'才於任何時區直接下載原生週期); 研究用之日線宜明給'4hr'(與既有4hr資料同源); interval為下載套件之週期鍵者以其getIntervalPlan先行檢核(見rawPlanOf; 無效或須合併而timeZone非固定偏移即throw, 訊息原樣), 有給時才出現於回傳; source非'binance'而給了即throw `invalid cfg.aggregateFrom: must be used with cfg.source 'binance'`
  * useIndex預設true(須同時有price與index), 外部數據未給index時自動為false; 為false時基於index之參數將於buildParams被剔除
  * train為訓練期{timeStart,timeEnd[,timeEndByMode:{long,short}]}, 為最佳化求解與普測之評估區間; timeEnd(與timeEndByMode)為最後一根納入之K線之開盤時刻(該根整根納入; 每根1日而期間止於D日00:00者應寫D−1日00:00); 未給時僅能執行數據與參數階段
+ * 牆鐘界線(dayStart之00:00〔抓取起點，亦為timeBegin未給時之預設；恆檢〕、給了之timeBegin、train之timeStart、timeEnd、timeEndByMode；各於其格式檢核通過後立即檢)落在timeZone之空窗(日光節約開始等不存在之牆鐘)或重複之小時(日光節約結束等對應兩個時刻之牆鐘)即throw `invalid <cfg.timeBegin|cfg.dayStart|cfg.train.timeStart|cfg.train.timeEnd|cfg.train.timeEndByMode.long|cfg.train.timeEndByMode.short>: must not be in a skipped or repeated hour of cfg.timeZone`(不含輸入值；判定見util/wallClock.mjs之wallClockKindOf)；無日光節約之時區(UTC、1980年以後之Asia/Taipei)不受影響；timeZone無效者不在此檢(由各階段建立時間函數處拋)
  * settings為策略之資金與手續費(預設{uIni:1000,uTrade:1,rFee:0.0005}); 可另給unit(基礎單位{rule,buffer,units}, 見normalizeUnit; rule須記asOf與source), 給予時普測、求解與策略庫重算之每單名義依基礎單位, uIni為研究用本金(須為有效正數, 數字或數字字串, 通過即轉為數值; 只作策略庫重算統計超過者之基準, 只列不判, 普測與求解不以之判定), unit內之數字字串亦轉為數值後落地, unit隨策略檔落地; 未給unit時行為不變(uIni等設定原樣)
  * cfg之鍵只認CFG_KEYS，打錯之鍵拋錯(靜默接受會使正名鍵維持預設而無人察覺)
  * 路徑: root須為資料夾路徑字串；fds各鍵未給(undefined、null或空字串)取root下之同名子夾；root與fds各鍵給了而非字串即throw `invalid cfg.<root|fds.<鍵>>: must be a folder path string`，含NUL字元即throw `invalid cfg.<root|fds.<鍵>>: must not contain a NUL character`(訊息不含輸入值)
@@ -340,10 +342,16 @@ let normalizeCfg = (cfg = {}) => {
     if (!isday(dayStart)) {
         dayStart = '2020-01-01'
     }
+    //  牆鐘界線之檢核(本函數各界線同): 界線之牆鐘標籤落在timeZone之空窗或重複之小時(不唯一對應一個時刻)即throw(收嚴; 訊息不含輸入值), 於該界線格式檢核通過後立即檢, 先於任何建夾、查檔與計算; timeZone無效者不在此檢(由各階段建立時間函數處拋)
+    //  dayStart之00:00為抓取起點, 亦為timeBegin未給時之預設, 恆檢(訊息名為cfg.dayStart)
+    chkWallClockBound(`${dayStart}T00:00:00`, timeZone, 'cfg.dayStart')
 
     //timeBegin, 數據保留起點(早於此之K線不寫入ohlc)
     let timeBegin = get(cfg, 'timeBegin', '')
-    if (!istime(timeBegin)) {
+    if (istime(timeBegin)) {
+        chkWallClockBound(timeBegin, timeZone, 'cfg.timeBegin')
+    }
+    else {
         timeBegin = `${dayStart}T00:00:00`
     }
 
@@ -371,9 +379,11 @@ let normalizeCfg = (cfg = {}) => {
         if (!istime(ts)) {
             throw new Error(`invalid cfg.train.timeStart[${ts}], 須為'YYYY-MM-DDTHH:mm:ss'`)
         }
+        chkWallClockBound(ts, timeZone, 'cfg.train.timeStart')
         if (!istime(te)) {
             throw new Error(`invalid cfg.train.timeEnd[${te}], 須為'YYYY-MM-DDTHH:mm:ss'`)
         }
+        chkWallClockBound(te, timeZone, 'cfg.train.timeEnd')
         if (!(ts < te)) {
             throw new Error(`cfg.train.timeStart[${ts}]須早於timeEnd[${te}]`)
         }
@@ -386,6 +396,7 @@ let normalizeCfg = (cfg = {}) => {
                     if (!istime(t)) {
                         throw new Error(`invalid cfg.train.timeEndByMode.${mode}[${t}]`)
                     }
+                    chkWallClockBound(t, timeZone, `cfg.train.timeEndByMode.${mode}`)
                     timeEndByMode[mode] = t
                 }
             }
