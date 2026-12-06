@@ -9,14 +9,26 @@
 //  做法: 載入src前凍結Date(wsemi之random以載入時刻為種子), 載入後還原; Math.random以固定種子替換; 去重之普測以1個worker跑(其結果依完成次序);
 //    各階段(buildOhlc、buildParams、buildCache、sweepSingle、sweepPairs、solve加速核心與完整版)之回傳、事件、status, 及整個工作根之輸出樹(全部檔名之清單與每檔之內容; json經遮蔽時間欄與工作路徑, 其餘檔遮蔽工作路徑)逐項記雜湊;
 //    先對同一份src連跑兩次(標籤不同)證明本工具可重現, 再與基準版之src(如git archive解出之舊碼, 相依經上層node_modules解析)比較
+//  --raw之遮蔽(test/tools/abMask.mjs): 下載套件寫入或回傳之執行當下時刻(缺口檔與fetch回傳之firstValid、lastValid、markedAt, 及最後一個缺口範圍之to、n)遮為<t>, 其餘原樣比對;
+//    假交易所可供應時間之後之分段數隨牆鐘每過一小時增加(fetch之items、缺口檔之範圍個數、requests之筆數), 故兩次--raw須於同一個牆鐘小時內執行, --diff於跨小時時印出警示
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { fileURLToPath, pathToFileURL } from 'url'
+import { maskRawTimes } from './abMask.mjs'
 
 
 let FD_TEST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let FD_AB = path.resolve(FD_TEST, '_tmp', 'abPipeline')
+
+//hourOf, 牆鐘小時(UTC, 'YYYY-MM-DDTHH'); --raw各情境於起迄各記一次, --diff據以警示跨小時之兩次執行
+let hourOf = () => new Date().toISOString().slice(0, 13)
+
+//metaOf, 該標籤之meta.json({raw, hours}), 無則null
+let metaOf = (tag) => {
+    let fp = path.resolve(FD_AB, tag, 'meta.json')
+    return fs.existsSync(fp) ? JSON.parse(fs.readFileSync(fp, 'utf8')) : null
+}
 
 //diffMode, 比較兩次結果
 let diffMode = (tagA, tagB) => {
@@ -30,6 +42,21 @@ let diffMode = (tagA, tagB) => {
             if (ia[label] !== ib[label]) {
                 diffs.push(`${name} ${label}`)
             }
+        }
+    }
+    let ma = metaOf(tagA)
+    let mb = metaOf(tagB)
+    if (ma && mb && ma.raw && mb.raw) {
+        let hs = new Set()
+        for (let m of [ma, mb]) {
+            for (let h of Object.values(m.hours)) {
+                for (let x of h) {
+                    hs.add(x)
+                }
+            }
+        }
+        if (hs.size > 1) {
+            console.log(`警示: 兩次--raw未於同一個牆鐘小時內執行(涉及 ${[...hs].sort().join('、')}): 假交易所可供應時間之後之分段數隨整點增加, fetch之items、缺口檔之範圍個數與requests之筆數必不同, 此時之差異不可歸因於受測之改動; 請於同一小時內重跑`)
         }
     }
     let nA = Object.values(a).reduce((t, r) => t + r.nFiles, 0)
@@ -124,6 +151,7 @@ let RAW_DAY_START = '2026-11-17'
 let RAW_DAY_START_4HR = '2026-05-01'
 
 let result = {}
+let rawHours = {} //--raw各情境起迄之牆鐘小時(寫入meta.json, 供--diff警示)
 let nextSeed = 20261118
 
 //runChain, 4hr整條管線(buildParams起)之各階段; light為true時略去sweepPairs(假交易所之價格無趨勢, 單因子普測可能無策略可供雙因子)
@@ -192,7 +220,7 @@ let newPut = (name) => {
     fs.mkdirSync(dump, { recursive: true })
     let items = {}
     let put = (label, v) => {
-        let t = mask(v)
+        let t = mask(maskRawTimes(label, v))
         fs.writeFileSync(path.resolve(dump, `${label}.txt`), t, 'utf8')
         items[label] = sha(t)
     }
@@ -248,6 +276,7 @@ else {
             let pl = createPipeline(cfgIn)
             put('cfg', pl.cfg)
             fx.ex.reqs = []
+            let h0 = hourOf()
             put('fetch', await pl.fetchData({ endpointPrice: fx.epOf('price'), endpointIndex: fx.epOf('index') }))
             put('requests', fx.ex.reqs)
             let ro = await pl.buildOhlc()
@@ -267,6 +296,7 @@ else {
                 keep = (rel) => rel.startsWith('raw/') || rel.startsWith('ohlc/') //1m～1hr: 其後各階段之標記檔與欄依設計新增, 只比raw與K線序列
             }
             let r = dumpTree(pl.cfg.root, put, keep)
+            rawHours[name] = [h0, hourOf()]
             result[name] = { nFiles: r.nFiles, nTree: r.nTree, items }
             fs.rmSync(fd, { recursive: true, force: true })
             console.log(name, 'files', r.nFiles, 'tree', r.nTree, 'items', Object.keys(items).length)
@@ -278,5 +308,6 @@ else {
     }
 }
 fs.writeFileSync(path.resolve(work, 'result.json'), JSON.stringify(result, null, 1), 'utf8')
+fs.writeFileSync(path.resolve(work, 'meta.json'), JSON.stringify({ raw: useRaw, hours: rawHours }), 'utf8')
 let total = Object.values(result).reduce((t, r) => t + r.nFiles, 0)
 console.log('done', tag, 'scenarios', Object.keys(result).length, 'strategyFiles', total)

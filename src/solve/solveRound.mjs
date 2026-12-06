@@ -7,6 +7,9 @@ import isearr from 'wsemi/src/isearr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
+import pseudoRandom from 'wsemi/src/pseudoRandom.mjs'
 import dataProvide from 'w-data-tdprovide/src/WDataTdprovide.mjs'
 import estimFinder from 'w-trade-solve/src/estimFinder.mjs'
 import runStrategy from 'w-trade-backtest/src/runStrategy.mjs'
@@ -290,12 +293,83 @@ let solveFwdOf = (opt) => {
 
 
 /**
+ * 求解之種子(opt.seed)之檢測: undefined與null為未給(回傳null)；字串(含空字串)或有限數字原樣回傳(同wsemi pseudoRandom所收之種子)；其他(布林、NaN、±Infinity、包裝物件、物件、陣列、函數等)throw固定訊息(不含輸入值)
+ *
+ * @function
+ * @param {*} seed 輸入opt.seed讀得之值
+ * @returns {String|Number|null} 回傳種子，未給回傳null
+ * @example
+ *
+ * console.log(chkSeed(7), chkSeed('run-a'), chkSeed(null))
+ * // => 7 run-a null
+ *
+ * try {
+ *     chkSeed(NaN)
+ * }
+ * catch (err) {
+ *     console.log(err.message)
+ * }
+ * // => invalid opt.seed: must be a string or a valid number
+ *
+ */
+let chkSeed = (seed) => {
+    if (seed === undefined || seed === null) {
+        return null
+    }
+    if (!isstr(seed) && !isenum(seed)) {
+        throw new Error('invalid opt.seed: must be a string or a valid number')
+    }
+    return seed
+}
+
+
+/**
+ * 由種子與輪序導出該輪之產生函數: wsemi pseudoRandom(JSON.stringify([seed, round]), true)
+ * 導出之字串對(種子, 輪序)為單射(數字與字串之種子不同，如7與'7'；-0與0相同)，且不會是pseudoRandom之特殊種子'start1'；pseudoRandom以其32位元雜湊為MT19937之種子，故不同之字串可能(極罕見)得同一序列
+ *
+ * @function
+ * @param {String|Number} seed 輸入種子(已經chkSeed)
+ * @param {Integer} round 輸入輪序(0起算之整數)
+ * @returns {Function} 回傳產生[0,1)之函數，同一(種子, 輪序)之序列相同
+ * @example
+ *
+ * let a = roundRandomOf(7, 0)
+ * let b = roundRandomOf(7, 0)
+ * let c = roundRandomOf(7, 1)
+ * let va = [a(), a()]
+ * console.log(va[0] === b() && va[1] === b(), va[0] === c())
+ * // => true false
+ *
+ */
+let roundRandomOf = (seed, round) => {
+    return pseudoRandom(JSON.stringify([seed, round]), true)
+}
+
+
+//pickOneOf, 以random自陣列取一個(公式同w-optimization之randInt: floor(r * n), 大於n - 1時鉗制); 空陣列回undefined(同lodash sample), 只有一個時不呼叫random
+let pickOneOf = (random, arr) => {
+    let n = arr.length
+    if (n === 0) {
+        return undefined
+    }
+    if (n === 1) {
+        return arr[0]
+    }
+    let i = Math.floor(random() * n)
+    if (i > n - 1) {
+        i = n - 1
+    }
+    return arr[i]
+}
+
+
+/**
  * 執行一輪求解: 隨機(或指定)交易方向與指標組成，呼叫w-trade-solve estimFinder於訓練期內率定門檻與止盈止損，達門檻之策略寫入策略庫
  * 工作根之口徑標記: 非預設口徑者於首個策略存檔之前寫入(見src/util/basis.mjs之commitBasis；已記他口徑即throw，不存任何策略)
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
- * @param {Object} opt 輸入求解設定物件(見solve)
+ * @param {Object} opt 輸入求解設定物件(見solve)；另收opt.random(產生[0,1)之函數，同w-optimization之opt.random；createSolver給opt.seed時以roundRandomOf(種子, 輪序)傳入)：給予時本輪之方向(未給opt.mode時；random() < 0.5為'long')、組成(prep.comps之第floor(random() * 個數)個；只有一個候選時不取值)依序只經它，並以opt.random交給w-trade-solve之estimFinder(其挑key與最佳化之隨機取值只經它)，故同一random序列之本輪結果可重現；給了而非函數即throw 'invalid opt.random: must be a function'，與opt.oml.random(含鍵即算)同時給即throw 'invalid opt.oml.random: must not be given with opt.random'(皆先於任何取值)；undefined與null為未給(同既有: Math.random、lodash sample)
  * @param {Object} prep 輸入prepareSolve之回傳，其provideData(序列提供者)於fdsData與cfg.fds之ohlc、param皆相同時以opt.provideData交給w-trade-solve之estimFinder(各輪共用，不再每輪建立提供者與讀序列檔)，此時各類因子key之過濾函數只收到prep準備時已列舉者(中途新增之因子檔不挑用)；未含provideData或資料夾之字串不全同者不傳(同既有，由w-trade-solve以cfg.fds自建)
  * @param {Object} [hooks={}] 輸入事件回呼{onCandidate(ev)}，onCandidate於每個達門檻且將存檔之候選策略觸發(存檔前官方重跑之後)
  * @returns {Promise} 回傳Promise，resolve為{mode,comps,timeStart,timeEnd,candidates,elapsedMs}；cfg.settings含unit(基礎單位)時以cfg.settings.uIni與unit求解(策略之settings記錄之；單一策略之最大持倉名義不設門檻)；cfg.timeBasis有給時另以intervalSec與timeBasis求解(策略之settings於末記錄之)；opt之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null與undefined)即原樣轉傳w-trade-solve(有效性由其檢測，錯誤原樣上拋)；序列提供者之共用須w-trade-solve支援opt.provideData(>=2.0.77)
@@ -310,10 +384,27 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
 
     let t0 = Date.now()
 
+    //random, 本輪之產生函數(createSolver給opt.seed時由種子與輪序導出, 直接呼叫者可自給): 給了須為函數且opt.oml不得含random(先於任何取值); 未給為null(同既有)
+    let random = get(opt, 'random', null)
+    if (random !== null) {
+        if (!isfun(random)) {
+            throw new Error('invalid opt.random: must be a function')
+        }
+        let omlR = get(opt, 'oml', null)
+        if (omlR && typeof omlR === 'object' && Object.keys(omlR).includes('random')) {
+            throw new Error('invalid opt.oml.random: must not be given with opt.random')
+        }
+    }
+
     //mode
     let mode = get(opt, 'mode', '')
     if (mode !== 'long' && mode !== 'short') {
-        mode = Math.random() < 0.5 ? 'long' : 'short'
+        if (random !== null) {
+            mode = random() < 0.5 ? 'long' : 'short' //給了random時只經它
+        }
+        else {
+            mode = Math.random() < 0.5 ? 'long' : 'short'
+        }
     }
 
     //timeStart, timeEnd
@@ -324,7 +415,7 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
     }
 
     //comps
-    let comps = sample(prep.comps)
+    let comps = random !== null ? pickOneOf(random, prep.comps) : sample(prep.comps) //給了random時只經它
 
     //basisPending, 非預設口徑之工作根於首個策略存檔之前寫入口徑標記(重讀 → 比對 → 寫入; 已記他口徑即throw, 本輪不存任何策略); 預設口徑為null(不讀寫)
     let basisPending = basisPendingOf(cfg, opt)
@@ -383,6 +474,11 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
         o = { ...o, ...oml } //最佳化演算法設定(Np、Ng、NContiguous等, 原樣傳遞至w-optimization)
     }
 
+    //random, 給了時以opt.random交給estimFinder(w-trade-solve之挑key與最佳化之隨機取值只經它; 方向與組成已於上方取定並以mode、comps傳入, 不再取值)
+    if (random !== null) {
+        o.random = random
+    }
+
     //unit, 給cfg.settings.unit(基礎單位)時把研究用本金與基礎單位交給estimKeys(策略之settings記錄之; 單一策略之最大持倉名義不設門檻); 未給時不傳(同既有, estimKeys之uIni 1000)
     if (isobj(get(cfg, 'settings.unit', null))) {
         o.uIni = cfg.settings.uIni
@@ -419,5 +515,5 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
 }
 
 
-export { COMPS_ALL, OML_BASIS_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, solveFwdOf, runRound }
+export { COMPS_ALL, OML_BASIS_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, solveFwdOf, chkSeed, roundRandomOf, runRound }
 export default runRound

@@ -19,6 +19,7 @@ let fdTmp = buildFdTmp('basis')
 let DAY = 86400 * 1000
 let quick = { thNumTrade: 1, thRWin: 0, thEqYr: -1e9, thsTp: [3, 5], thsSl: [3, 5], oml: { Np: 6, NContiguous: 3, Ng: 15 } }
 let untilOne = { maxStrategies: 1, maxRounds: 30 } //求解至策略庫至少1隻(單輪可能0隻)
+let seedTwo = 7 //〈兩個求解器交錯〉案之種子(opt.seed, 規則帳本TS-41): 使該案決定性。種子對應之序列屬wsemi pseudoRandom之實作, 其升版若改變序列, 該案之前提斷言(訊息指明種子)失敗時須更換種子
 let only = ['price_ohlc_close', 'price_ohlc_rsi', 'index_ohlc_close']
 let MSG_UNREADABLE = 'invalid cfg.root: must have a readable basis record in meta/basis.json; use a new work root'
 let MSG_BUSY = 'invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later'
@@ -264,12 +265,14 @@ describe('basis(工作根之口徑標記)', function() {
         let pl = mkPl('d5')
         await pl.buildOhlc()
         await pl.buildParams({ only })
-        let svA = pl.createSolver({ ...quick, mode: 'long', ...untilOne, thsCond: [-1, 1] })
-        let svB = pl.createSolver({ ...quick, mode: 'long', ...untilOne, thsCond: [-1, 0, 1] })
+        //兩個求解器皆給種子(決定性): svB於svA已存策略後才起跑, 其每輪結束時策略庫之檔數(含svA之策略, ≥ 1)即達maxStrategies 1而停, 故svB只有首輪之機會(不是untilOne所稱之30輪):
+        //  未給種子時, svB之首輪若無候選(實測合計約0.2%)即不走到存檔前之拒絕而回Missing expected rejection(偶發)。前提以下方斷言守住(訊息指明種子)
+        let svA = pl.createSolver({ ...quick, mode: 'long', ...untilOne, seed: seedTwo, thsCond: [-1, 1] })
+        let svB = pl.createSolver({ ...quick, mode: 'long', ...untilOne, seed: seedTwo, thsCond: [-1, 0, 1] })
         await svA.start()
         let libA = listJson(pl.cfg.fds.strategies)
-        assert.ok(libA.length > 0)
-        await assert.rejects(svB.start(), (e) => e.message === msgSolve('thsCond'))
+        assert.ok(libA.length > 0, `前提: seed ${seedTwo} 之svA求解於至多30輪內有策略(不成立請更換seedTwo)`)
+        await assert.rejects(svB.start(), (e) => e.message === msgSolve('thsCond'), `前提: seed ${seedTwo} 之svB求解於首輪即有候選而於存檔前被拒為口徑不一(不成立請更換seedTwo)`)
         assert.deepStrictEqual(listJson(pl.cfg.fds.strategies), libA)
         assert.deepStrictEqual(readMk(pl).solve, { thsCond: [-1, 1], levelNumTradeBounds: null })
         for (let f of libA) {

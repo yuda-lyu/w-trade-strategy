@@ -4,7 +4,8 @@
 //  ①綁定輪數或候選(maxRounds: 2、stopReason === 'maxRounds'、各輪之事件)之in-process(workers: 0)案: 用quickDetOf固定一切隨機來源, 產出為定數
 //  ②不綁定輪數者(只需策略庫有策略)與workers>0(函數不跨worker, 無法如①): 用untilOne取得前提, 輪數有上限, 取不到即以明確訊息失敗(不是靜默通過)
 //
-//opt.oml.random(固定種子之函數)只管最佳化器; w-trade-solve之挑key(lodash sampleSize, 載入時即捕捉Math.random)與runRound每輪之方向、組成皆不經它, 故quickDetOf另以opt.mode、opt.comps與opt.funFilterKeysNorm/Index把挑選壓成唯一
+//opt.oml.random(固定種子之函數)經攤平成為w-trade-solve estimFinder之opt.random: 管最佳化器, 以及(w-trade-solve支援opt.random之版本起)挑key; runRound每輪之方向、組成不經它(Math.random與lodash sample), 故quickDetOf另以opt.mode、opt.comps與opt.funFilterKeysNorm/Index把挑選壓成唯一(各類只剩一個候選時w-trade-solve不取值, 故挑key不消耗oml.random, 產出與支援前相同)
+//  另可改用opt.seed(createSolver逐輪導出產生函數, 方向、組成與挑key皆經它, workers 0與1皆可用; 見TS-41), 惟其序列屬wsemi pseudoRandom之實作細節, 本夾具仍以自帶之mulberry32凍結
 
 
 //untilOne, 求解至策略庫至少1隻(單輪可能0隻); 輪數上限30
