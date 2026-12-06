@@ -1468,7 +1468,7 @@ waitMs為等候上限, 須大於staleMs(持鎖行程被強制結束而遺留之�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line212">line 212</a>
+        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line220">line 220</a>
     </li></ul></dd>
     
 
@@ -1540,14 +1540,15 @@ waitMs為等候上限, 須大於staleMs(持鎖行程被強制結束而遺留之�
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(<code>useRunStrategyBeforeSave</code>、<code>funRunStrategyCustomBeforeSave</code>)</p>
-<p>口徑標記於首個策略存檔之前、由該回呼寫入(見runRound之funBeforeSave); 攤平時oml內之同名鍵會覆寫之(如<code>useRunStrategyBeforeSave: false</code>)，使存檔前不經官方重跑、不寫標記，策略於無標記下存檔(口徑標記與落地口徑皆被繞過)</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(<code>useRunStrategyBeforeSave</code>、<code>funRunStrategyCustomBeforeSave</code>)、序列提供者(<code>provideData</code>)</p>
+<p>口徑標記於首個策略存檔之前、由該回呼寫入(見runRound之funBeforeSave); 攤平時oml內之同名鍵會覆寫之(如<code>useRunStrategyBeforeSave: false</code>)，使存檔前不經官方重跑、不寫標記，策略於無標記下存檔(口徑標記與落地口徑皆被繞過)
+<code>provideData</code>決定回測所讀之序列(由prepareSolve以cfg.fds建立、runRound交給w-trade-solve); 攤平時oml內之同名鍵會覆寫之，使求解讀cfg.fds以外之序列</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line221">line 221</a>
+        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line230">line 230</a>
     </li></ul></dd>
     
 
@@ -1587,8 +1588,9 @@ waitMs為等候上限, 須大於staleMs(持鎖行程被強制結束而遺留之�
 
 
 <div class="description usertext">
-    <p>求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(<code>useRunStrategyBeforeSave</code>、<code>funRunStrategyCustomBeforeSave</code>)</p>
-<p>口徑標記於首個策略存檔之前、由該回呼寫入(見runRound之funBeforeSave); 攤平時oml內之同名鍵會覆寫之(如<code>useRunStrategyBeforeSave: false</code>)，使存檔前不經官方重跑、不寫標記，策略於無標記下存檔(口徑標記與落地口徑皆被繞過)</p>
+    <p>求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(<code>useRunStrategyBeforeSave</code>、<code>funRunStrategyCustomBeforeSave</code>)、序列提供者(<code>provideData</code>)</p>
+<p>口徑標記於首個策略存檔之前、由該回呼寫入(見runRound之funBeforeSave); 攤平時oml內之同名鍵會覆寫之(如<code>useRunStrategyBeforeSave: false</code>)，使存檔前不經官方重跑、不寫標記，策略於無標記下存檔(口徑標記與落地口徑皆被繞過)
+<code>provideData</code>決定回測所讀之序列(由prepareSolve以cfg.fds建立、runRound交給w-trade-solve); 攤平時oml內之同名鍵會覆寫之，使求解讀cfg.fds以外之序列</p>
 </div>
 
 
@@ -7496,14 +7498,14 @@ stage為'solve'時另比對solve(thsCond、levelNumTradeBounds；不同即throw 
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>檢測opt.oml(最佳化演算法設定，如Np、Ng，攤平後原樣傳遞)不含口徑鍵(OML_BASIS_KEYS)與求解器保留之鍵(OML_RESERVED_KEYS)</p>
 <p>oml之鍵於攤平時會覆寫轉傳給w-trade-solve之同名口徑(thsCond、levelNumTradeBounds、intervalSec、timeBasis)，而工作根之口徑標記只記opt.&lt;鍵&gt;之值，故含口徑鍵者可繞過標記；含者即throw <code>invalid opt.oml.&lt;鍵&gt;: must be given as opt.&lt;鍵&gt;</code>(固定訊息，不含輸入值)，口徑鍵一律以opt.&lt;鍵&gt;給(intervalSec、timeBasis由cfg決定)
-含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔)者即throw <code>invalid opt.oml.&lt;鍵&gt;: must not be given (reserved by the solver)</code>
+含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔; provideData: 決定回測所讀之序列，覆寫者使求解讀cfg.fds以外之序列)者即throw <code>invalid opt.oml.&lt;鍵&gt;: must not be given (reserved by the solver)</code>
 oml為null、未給或非物件者不檢(同攤平之條件)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line241">line 241</a>
+        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line250">line 250</a>
     </li></ul></dd>
     
 
@@ -10566,7 +10568,7 @@ opt.workers為0時於本程序內循序執行(opt可含函數)，&gt;0時以work
                 </td>
             
 
-            <td class="description last"><p>輸入最佳化演算法設定(如Np、Ng、NContiguous)，原樣傳遞；不得含thsCond、levelNumTradeBounds、intervalSec、timeBasis(口徑鍵，一律以opt.&lt;鍵&gt;給；其值於攤平時會覆寫轉傳之口徑而繞過口徑標記)，含者於建立求解器時throw <code>invalid opt.oml.&lt;鍵&gt;: must be given as opt.&lt;鍵&gt;</code>(先於任何建夾與寫檔)；亦不得含求解器保留之useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave(覆寫者使存檔前不經官方重跑、不寫口徑標記)，含者throw <code>invalid opt.oml.&lt;鍵&gt;: must not be given (reserved by the solver)</code></p></td>
+            <td class="description last"><p>輸入最佳化演算法設定(如Np、Ng、NContiguous)，原樣傳遞；不得含thsCond、levelNumTradeBounds、intervalSec、timeBasis(口徑鍵，一律以opt.&lt;鍵&gt;給；其值於攤平時會覆寫轉傳之口徑而繞過口徑標記)，含者於建立求解器時throw <code>invalid opt.oml.&lt;鍵&gt;: must be given as opt.&lt;鍵&gt;</code>(先於任何建夾與寫檔)；亦不得含求解器保留之useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave(覆寫者使存檔前不經官方重跑、不寫口徑標記)與provideData(序列提供者，覆寫者使求解讀cfg.fds以外之序列)，含者throw <code>invalid opt.oml.&lt;鍵&gt;: must not be given (reserved by the solver)</code></p></td>
         </tr>
 
     
@@ -17415,13 +17417,14 @@ await parfor(new URL('./sweepSingle_worker.mjs', import.meta.url), jobs, { takeL
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>準備求解環境(每個程序/worker一次): 剔除訓練期內無數據之因子、分類與過濾因子key、決定可用之指標組成、建立評估核心</p>
-<p>counts另含noData(訓練期內無數據而剔除之因子數)</p></li></ul></dd>
+<p>counts另含noData(訓練期內無數據而剔除之因子數)
+provideData為剔除無數據因子時所建之序列提供者(w-data-tdprovide，以cfg.fds.ohlc、cfg.fds.param建立)，fdsData為建立時之{ohlc,param}：runRound於cfg.fds與之相同時以opt.provideData交給w-trade-solve，各輪共用(序列檔於本程序只讀一次，各時間窗之序列只篩一次)；序列檔於求解期間須不變，準備後新增之因子檔不挑用</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line125">line 125</a>
+        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line130">line 130</a>
     </li></ul></dd>
     
 
@@ -17597,7 +17600,7 @@ await parfor(new URL('./sweepSingle_worker.mjs', import.meta.url), jobs, { takeL
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為{counts,comps,engine,ott,fnNorm,fnIndex,fnVolumn,fast,fdStrategies}</p>
+    <p>回傳Promise，resolve為{counts,comps,engine,ott,fnNorm,fnIndex,fnVolumn,fast,fdStrategies,provideData,fdsData}</p>
 </div>
 
 
@@ -20637,7 +20640,7 @@ let keys = removeEmptyArrayJsons('./data/param')</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line300">line 300</a>
+        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line309">line 309</a>
     </li></ul></dd>
     
 
@@ -20819,7 +20822,7 @@ let keys = removeEmptyArrayJsons('./data/param')</code></pre>
                 </td>
             
 
-            <td class="description last"><p>輸入prepareSolve之回傳</p></td>
+            <td class="description last"><p>輸入prepareSolve之回傳，其provideData(序列提供者)於fdsData與cfg.fds之ohlc、param皆相同時以opt.provideData交給w-trade-solve之estimFinder(各輪共用，不再每輪建立提供者與讀序列檔)，此時各類因子key之過濾函數只收到prep準備時已列舉者(中途新增之因子檔不挑用)；未含provideData或資料夾之字串不全同者不傳(同既有，由w-trade-solve以cfg.fds自建)</p></td>
         </tr>
 
     
@@ -20885,7 +20888,7 @@ let keys = removeEmptyArrayJsons('./data/param')</code></pre>
 
         
 <div class="param-desc">
-    <p>回傳Promise，resolve為{mode,comps,timeStart,timeEnd,candidates,elapsedMs}；cfg.settings含unit(基礎單位)時以cfg.settings.uIni與unit求解(策略之settings記錄之；單一策略之最大持倉名義不設門檻)；cfg.timeBasis有給時另以intervalSec與timeBasis求解(策略之settings於末記錄之)；opt之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null與undefined)即原樣轉傳w-trade-solve(有效性由其檢測，錯誤原樣上拋)</p>
+    <p>回傳Promise，resolve為{mode,comps,timeStart,timeEnd,candidates,elapsedMs}；cfg.settings含unit(基礎單位)時以cfg.settings.uIni與unit求解(策略之settings記錄之；單一策略之最大持倉名義不設門檻)；cfg.timeBasis有給時另以intervalSec與timeBasis求解(策略之settings於末記錄之)；opt之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null與undefined)即原樣轉傳w-trade-solve(有效性由其檢測，錯誤原樣上拋)；序列提供者之共用須w-trade-solve支援opt.provideData(&gt;=2.0.77)</p>
 </div>
 
 
@@ -21497,7 +21500,7 @@ let keys = removeEmptyArrayJsons('./data/param')</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line272">line 272</a>
+        <a href="solve_solveRound.mjs.html">solve/solveRound.mjs</a>, <a href="solve_solveRound.mjs.html#line281">line 281</a>
     </li></ul></dd>
     
 
@@ -24315,7 +24318,7 @@ writeJson('./data/meta/x.json', { a: 1 }, { name: 'cfg.fds.meta' })</code></pre>
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 23:00:00 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 06 2026 12:00:33 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

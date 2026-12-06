@@ -107,15 +107,20 @@ let allowedComps = (counts, compsList) => {
 }
 
 
+//keysOfProvider, 序列提供者 → 準備期列舉之因子key(prepareSolve記錄、runRound共用該提供者時取用): 其序列於首輪載入後不再列舉資料夾, 求解中途新增之因子檔不在其中而挑到即該輪throw, 故不挑用
+let keysOfProvider = new WeakMap()
+
+
 /**
  * 準備求解環境(每個程序/worker一次): 剔除訓練期內無數據之因子、分類與過濾因子key、決定可用之指標組成、建立評估核心
  *
  * counts另含noData(訓練期內無數據而剔除之因子數)
+ * provideData為剔除無數據因子時所建之序列提供者(w-data-tdprovide，以cfg.fds.ohlc、cfg.fds.param建立)，fdsData為建立時之{ohlc,param}：runRound於cfg.fds與之相同時以opt.provideData交給w-trade-solve，各輪共用(序列檔於本程序只讀一次，各時間窗之序列只篩一次)；序列檔於求解期間須不變，準備後新增之因子檔不挑用
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
  * @param {Object} [opt={}] 輸入求解設定物件(見solve)
- * @returns {Promise} 回傳Promise，resolve為{counts,comps,engine,ott,fnNorm,fnIndex,fnVolumn,fast,fdStrategies}
+ * @returns {Promise} 回傳Promise，resolve為{counts,comps,engine,ott,fnNorm,fnIndex,fnVolumn,fast,fdStrategies,provideData,fdsData}
  * @example
  * need test in nodejs.
  *
@@ -141,6 +146,7 @@ let prepareSolve = async (cfg, opt = {}) => {
     //  w-data-tdprovide對區間內無資料之key會throw, 隨機挑到即整輪失敗, 故於準備期算出並由下列過濾函數剔除(estimPicks自列全部key, 須經過濾函數才生效)
     let provideData = dataProvide(cfg.fds.ohlc, cfg.fds.param)
     let keysAll = provideData.getKeysParam()
+    keysOfProvider.set(provideData, new Set(keysAll))
     let tEnds = [cfg.train.timeEnd, ...Object.values(get(cfg.train, 'timeEndByMode', {}))]
     let tEndMin = tEnds.sort()[0]
     let keysNoData = []
@@ -200,6 +206,8 @@ let prepareSolve = async (cfg, opt = {}) => {
         fnVolumn,
         fast,
         fdStrategies,
+        provideData, //序列提供者(各輪共用, 見runRound)
+        fdsData: { ohlc: cfg.fds.ohlc, param: cfg.fds.param }, //建立provideData時之序列資料夾
     }
 }
 
@@ -212,20 +220,21 @@ let prepareSolve = async (cfg, opt = {}) => {
 let OML_BASIS_KEYS = Object.freeze(['thsCond', 'levelNumTradeBounds', 'intervalSec', 'timeBasis'])
 
 /**
- * 求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(`useRunStrategyBeforeSave`、`funRunStrategyCustomBeforeSave`)
+ * 求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(`useRunStrategyBeforeSave`、`funRunStrategyCustomBeforeSave`)、序列提供者(`provideData`)
  *
  * 口徑標記於首個策略存檔之前、由該回呼寫入(見runRound之funBeforeSave); 攤平時oml內之同名鍵會覆寫之(如`useRunStrategyBeforeSave: false`)，使存檔前不經官方重跑、不寫標記，策略於無標記下存檔(口徑標記與落地口徑皆被繞過)
+ * `provideData`決定回測所讀之序列(由prepareSolve以cfg.fds建立、runRound交給w-trade-solve); 攤平時oml內之同名鍵會覆寫之，使求解讀cfg.fds以外之序列
  *
  * @type {Array}
  */
-let OML_RESERVED_KEYS = Object.freeze(['useRunStrategyBeforeSave', 'funRunStrategyCustomBeforeSave'])
+let OML_RESERVED_KEYS = Object.freeze(['useRunStrategyBeforeSave', 'funRunStrategyCustomBeforeSave', 'provideData'])
 
 
 /**
  * 檢測opt.oml(最佳化演算法設定，如Np、Ng，攤平後原樣傳遞)不含口徑鍵(OML_BASIS_KEYS)與求解器保留之鍵(OML_RESERVED_KEYS)
  *
  * oml之鍵於攤平時會覆寫轉傳給w-trade-solve之同名口徑(thsCond、levelNumTradeBounds、intervalSec、timeBasis)，而工作根之口徑標記只記opt.<鍵>之值，故含口徑鍵者可繞過標記；含者即throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(固定訊息，不含輸入值)，口徑鍵一律以opt.<鍵>給(intervalSec、timeBasis由cfg決定)
- * 含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔)者即throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
+ * 含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔; provideData: 決定回測所讀之序列，覆寫者使求解讀cfg.fds以外之序列)者即throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
  * oml為null、未給或非物件者不檢(同攤平之條件)
  *
  * @function
@@ -287,9 +296,9 @@ let solveFwdOf = (opt) => {
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
  * @param {Object} opt 輸入求解設定物件(見solve)
- * @param {Object} prep 輸入prepareSolve之回傳
+ * @param {Object} prep 輸入prepareSolve之回傳，其provideData(序列提供者)於fdsData與cfg.fds之ohlc、param皆相同時以opt.provideData交給w-trade-solve之estimFinder(各輪共用，不再每輪建立提供者與讀序列檔)，此時各類因子key之過濾函數只收到prep準備時已列舉者(中途新增之因子檔不挑用)；未含provideData或資料夾之字串不全同者不傳(同既有，由w-trade-solve以cfg.fds自建)
  * @param {Object} [hooks={}] 輸入事件回呼{onCandidate(ev)}，onCandidate於每個達門檻且將存檔之候選策略觸發(存檔前官方重跑之後)
- * @returns {Promise} 回傳Promise，resolve為{mode,comps,timeStart,timeEnd,candidates,elapsedMs}；cfg.settings含unit(基礎單位)時以cfg.settings.uIni與unit求解(策略之settings記錄之；單一策略之最大持倉名義不設門檻)；cfg.timeBasis有給時另以intervalSec與timeBasis求解(策略之settings於末記錄之)；opt之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null與undefined)即原樣轉傳w-trade-solve(有效性由其檢測，錯誤原樣上拋)
+ * @returns {Promise} 回傳Promise，resolve為{mode,comps,timeStart,timeEnd,candidates,elapsedMs}；cfg.settings含unit(基礎單位)時以cfg.settings.uIni與unit求解(策略之settings記錄之；單一策略之最大持倉名義不設門檻)；cfg.timeBasis有給時另以intervalSec與timeBasis求解(策略之settings於末記錄之)；opt之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null與undefined)即原樣轉傳w-trade-solve(有效性由其檢測，錯誤原樣上拋)；序列提供者之共用須w-trade-solve支援opt.provideData(>=2.0.77)
  * @example
  * need test in nodejs.
  *
@@ -385,6 +394,23 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
     if (barTime !== null) {
         o.intervalSec = barTime.intervalSec
         o.timeBasis = barTime.timeBasis
+    }
+
+    //provideData, 序列提供者: prepareSolve以cfg.fds建立者各輪共用(序列檔於本程序只讀一次, 各時間窗只篩一次; 每輪仍由w-trade-solve各取一個序列查詢函數); prep未含或資料夾不同者不傳(同既有, 由w-trade-solve以cfg.fds自建)
+    if (isobj(get(prep, 'provideData', null)) && get(prep, 'fdsData.ohlc', null) === cfg.fds.ohlc && get(prep, 'fdsData.param', null) === cfg.fds.param) {
+        o.provideData = prep.provideData
+
+        //known, 共用時各類因子key只留準備期已列舉者(w-trade-solve之estimPicks每輪另列舉資料夾, 中途新增之因子檔不在共用提供者之序列內); 檔案未增者清單與原樣相同
+        let known = keysOfProvider.get(prep.provideData)
+        if (known) {
+            for (let k of ['funFilterKeysNorm', 'funFilterKeysIndex', 'funFilterKeysVolumn']) {
+                let f = o[k]
+                o[k] = async (keys) => {
+                    let ks = keys.filter((key) => known.has(key))
+                    return isfun(f) ? await f(ks) : ks
+                }
+            }
+        }
     }
 
     await estimFinder(prep.ott, cfg.name, cfg.symbol, cfg.interval, cfg.fds.ohlc, cfg.fds.param, prep.fdStrategies, o)
