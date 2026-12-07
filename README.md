@@ -8,8 +8,70 @@ A strategy-library builder for quantitative trading: fetch K-lines (price and pr
 [![npm download](https://img.shields.io/npm/dm/w-trade-strategy.svg)](https://npmjs.org/package/w-trade-strategy)
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-trade-strategy.svg)](https://www.jsdelivr.com/package/npm/w-trade-strategy)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-trade-strategy/global.html).
+## 定位
+量化交易策略庫之建置管線,自抓數據至最佳化求策略
+
+## 何時用 / 不適用
+- 適用:自幣安抓現貨與溢價指數 K 線(或給外部 K 線陣列),整理成序列並算出正規化之因子序列
+- 適用:單因子與雙因子普測(`sweepSingle`、`sweepPairs`;須先 `buildCache`),以及以最佳化求解持續擴建策略庫(`solve`;有進度事件與停止條件,可開多個 worker)
+- 適用:交易規則或緩衝改變時,把既有策略庫改以基礎單位重算至另一夾(`recomputeStrategies`,不重新求解;預設 `mode:'verify'` 只驗證,寫出須 `mode:'write'`、`fdOut` 與 `unit`)
+- 不適用:單獨之回測、訂單結算與績效摘要請用 w-trade-backtest;自策略庫挑選策略之政策請用 w-trade-adaptivess;本套件不下實單
+- 不適用:只對指定因子率定門檻請用 w-trade-solve;只需下載幣安行情請用 w-dwdata-binance;只需技術指標請用 w-data-trade
+
+## API 一覽
+<!-- wpt:api:start files=WTradeStrategy.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WTradeStrategy.createPipeline | cfgIn | 建立策略庫管線(以設定綁定各階段函數) |
+| WTradeStrategy.normalizeCfg | cfg | 正規化管線設定 |
+| WTradeStrategy.normalizeUnit | unit, [name] | 正規化基礎單位選項(下單之基礎單位 = 交易所之最小可下單數量) |
+| WTradeStrategy.serializableCfg | cfg | 取可結構化複製之設定副本(供worker_threads之workerData使用；外部數據之函數來源以字串'external'代之) |
+| WTradeStrategy.intervalSec | interval, [fallback] | 取得K線週期之秒數 |
+| WTradeStrategy.barTimeOf | cfg | 取策略settings與回測opt之時間口徑鍵(普測、求解、策略庫重算共用之單一來源) |
+| WTradeStrategy.rawKeyOf | cfg | 取幣安下載結果之資料夾名(raw/{name}/{price\|index}/之下一層; 讀取與抓取共用) |
+| WTradeStrategy.basisOf | cfg, [optSolve] | 由設定與求解選項取得口徑(供口徑標記之寫入與比對) |
+| WTradeStrategy.readBasis | cfg | 讀取工作根之口徑標記 |
+| WTradeStrategy.checkBasis | cfg, stage, [ctx], [ctx.fdsCleared], [ctx.optSolve], [ctx.fdStrategies], [ctx.fdTar] | 檢查工作根之口徑(meta/basis.json)與本階段之口徑一致，決定是否須寫入標記(本函數不寫檔) |
+| WTradeStrategy.commitBasis | cfg, marker | 寫入工作根之口徑標記: 重讀 → 比對 → 寫入(compare-and-set) |
+| WTradeStrategy.fetchBinance | cfg, [opt], [opt.endpointPrice], [opt.endpointIndex], [opt.proxy], [opt.timeBudget], [opt.timeGrace], [opt.useShowLog] | 由幣安抓取K線數據(現貨價格與溢價指數)並以分段csv儲存至cfg.fds.raw |
+| WTradeStrategy.buildOhlc | cfg, [opt], [opt.dropIncompleteLastBar], [opt.allowGaps] | 將原始K線數據整理為序列json並儲存至cfg.fds.ohlc |
+| WTradeStrategy.normalizeExternal | arr, cointpe | 檢核與整理外部提供之K線陣列(各筆須含time與數值之Open/High/Low/Close；依time升序排序) |
+| WTradeStrategy.isBarComplete | ott, time, intervalSec | 依週期判斷K線是否已收(開盤時刻之epoch毫秒+週期秒數×1000 &lt;= 現在之epoch毫秒) |
+| WTradeStrategy.checkBarGrid | ott, arr, cfg, cointpe, [t0] | 核對K線序列之時刻格線: 相鄰兩根之時差須為每根秒數之正整數倍(可有缺根)，且各界線(cfg.timeBegin、cfg.train之timeStart、timeEnd與timeEndByMode)須落在格線上(與格線起點之時差為每根秒數之整數倍) |
+| WTradeStrategy.gapsOf | ott, arr, intervalSec | 列出K線序列於期間內(首末根之間)之洞: 相鄰兩根之時差大於每根秒數者 |
+| WTradeStrategy.buildParams | cfg, [opt], [opt.defs], [opt.extraDefs], [opt.only], [opt.exclude], [opt.calcs], [opt.series], [opt.nmPeriod], [opt.nmScope], [opt.nmStat], [opt.calibrateIndex], [opt.recalibrate], [opt.useShowLog] | 由K線序列計算指標參數(因子)序列並儲存至cfg.fds.param |
+| WTradeStrategy.buildKp | [calcs], [opt], [opt.intervalSec] | 建立method名稱對應計算函數之映射(供w-data-trade dataConvert與dataCalibrate呼叫) |
+| WTradeStrategy.validateDef | def, i | 檢核參數定義並正規化(keysIn空時為['none']；未指定keyIn之deal對每個keysIn各展開一筆，使nm能逐keyIn凍結) |
+| WTradeStrategy.nmKeyOf | def, method, keyIn, keyOut | 正規化統計量(nm)之凍結鍵(不含期別: 各period共用同一組nm; opt.nmScope為'period'時於nm內以byPeriod另列各期別之值) |
+| WTradeStrategy.funAddKeysInVbs | v | 由成交量欄位擴增volumn/volumnBuy/volumnSell/volumnDiff/vbr/vsr/vdr七欄(供price_vbs定義之取值類method使用) |
+| WTradeStrategy.isKeyCloseOnly | key | 判定單一參數key是否僅由K線Close欄位推導 |
+| WTradeStrategy.filterKeysCloseOnly | keys | 過濾出僅由K線Close欄位推導之參數keys |
+| WTradeStrategy.buildCache | cfg, [opt], [opt.ts], [opt.te], [opt.tps], [opt.modes], [opt.force] | 建置各K線與各止盈止損組合之先觸結果快取(供單因子與雙因子普測使用) |
+| WTradeStrategy.fpCacheOf | cfg | 先觸快取檔路徑(cfg.fds.cache/cacheKLinesTpSl.json) |
+| WTradeStrategy.sweepCfgOf | cfg, [opt], [opt.fpCache], [opt.tpsls], [opt.thsLong], [opt.thsShort], [opt.assm] | 組出普測(單因子/雙因子)之共用設定(可結構化複製, 經workerData注入worker) |
+| WTradeStrategy.assmDefaultOf | barsPerDay | 訓練期穩定度gate之預設門檻(滾動窗90天、步30天，依每日根數換算為根數) |
+| WTradeStrategy.eqYrOf | summary | 由回測摘要取等效年化數值(百分比字串轉數值)，無效時回null |
+| WTradeStrategy.sweepSingle | cfg, [opt], [opt.fdTar], [opt.numTradeFinMin], [opt.limit], [opt.takeLimit], [opt.useAssm], [opt.usePlateau], [opt.cleanFdOut], [opt.filterKeys], [opt.onProgress] | 單因子策略普測(平行): 對param資料夾全部因子，每因子long/short全掃描(tpsl×th×sym)選best等效年化策略，raw逐檔輸出 |
+| WTradeStrategy.sweepPairs | cfg, [opt], [opt.fdF1], [opt.fdTar], [opt.numTradeFinMin], [opt.eqYrMin], [opt.limit], [opt.takeLimit], [opt.useAssm], [opt.dedupOverlap], [opt.cleanFdOut], [opt.onProgress] | 雙因子策略普測(平行): 讀單因子普測之策略，同模式兩兩配對掃{AND,OR}×{tpsl_A,tpsl_B}選best，eqYr>eqYrMin才raw逐檔輸出 |
+| WTradeStrategy.dedupStrategies | items, overlap | 入庫前之進場重疊去重：同向(mode)且共用至少一個cond key之策略間，進場位元遮罩之Jaccard(交集/聯集)>overlap視為同質，只留eqYr較高者(greedy) |
+| WTradeStrategy.buildBaseBars | times, getRec, [maxExitTime] | 建立區段內逐bar「已結／勝」之prefix sums基準(供edge計算) |
+| WTradeStrategy.calcOrdersStability | base, orders, [opt] | 計算策略已結訂單相對基準之edge穩定度並綜合判定(雙軌：滾動窗icir軌／小樣本sparse軌) |
+| WTradeStrategy.binomTailGE | n, k, p | 二項分布單尾尾機率P(X >= k \| n, p)(log空間累加) |
+| WTradeStrategy.solve | cfg, [opt] | 執行求解至停止條件成立(createSolver之便捷包裝) |
+| WTradeStrategy.createSolver | cfg, [opt], [opt.fdStrategies], [opt.engine], [opt.methodOml], [opt.workers], [opt.closeOnly], [opt.comps], [opt.mode], [opt.seed], [opt.thsTp], [opt.thsSl], [opt.thsCond], [opt.levelNumTradeBounds], [opt.thNumTrade], [opt.thRWin], [opt.thEqYr], [opt.thREquivalentCumuProfitOrLossFinalNormYear], [opt.funFilterKeysNorm], [opt.funFilterKeysIndex], [opt.funFilterKeysVolumn], [opt.maxRoundsPerWorker], [opt.oml], [opt.maxStrategies], [opt.maxRounds], [opt.maxTimeMs], [opt.shouldStop], [opt.gate], [opt.onReady], [opt.onRound], [opt.onCandidate], [opt.onProgress], [opt.onError], [opt.useShowLog] | 建立求解器: 持續執行求解輪次擴建策略庫，提供事件回傳與停止條件 |
+| WTradeStrategy.prepareSolve | cfg, [opt] | 準備求解環境(每個程序/worker一次): 剔除訓練期內無數據之因子、分類與過濾因子key、決定可用之指標組成、建立評估核心 |
+| WTradeStrategy.runRound | cfg, opt, prep, [hooks] | 執行一輪求解: 隨機(或指定)交易方向與指標組成，呼叫w-trade-solve estimFinder於訓練期內率定門檻與止盈止損，達門檻之策略寫入策略庫 |
+| WTradeStrategy.makeFastEngine |  | 建立加速評估核心(抽自使用端既有管線之加速評估注入件) |
+| WTradeStrategy.classifyKeys | keys | 把因子key分為三類(與w-trade-solve estimPicks同規則)：開頭'index_'為指數類、含'_vbs_'為成交量類、其餘一般類 |
+| WTradeStrategy.parseComps | c | 解析指標組成字串'a,b,c'為三個非負整數 |
+| WTradeStrategy.allowedComps | counts, compsList | 依各類可用因子數過濾指標組成(各段不可超過該類數量，且至少挑1個key) |
+| WTradeStrategy.recomputeStrategies | cfg, [opt], [opt.mode], [opt.fdIn], [opt.fdOut], [opt.fdReport], [opt.uIni], [opt.unit], [opt.thEqYr], [opt.files], [opt.limit], [opt.takeLimit], [opt.resume], [opt.stopOnError], [opt.onProgress], [deps] | 策略庫重算: 既有策略不重新求解，逐檔把settings改記研究用本金uIni與基礎單位unit、摘要依新口徑(每單名義依基礎單位)重算後寫至另一夾 |
+| WTradeStrategy.countStrategies | fd | 計算資料夾內第1層json檔數 |
+| WTradeStrategy.makeOtt | [timeZone] | 建立固定時區之時間函數(即w-trade-backtest之buildOtt；本套件不另寫實作) |
+| WTradeStrategy.parfor | fpWorker, jobs, [opt], [opt.takeLimit], [opt.initData], [opt.cb], [opt.returnResult] | 輕量持久worker pool平行執行器，以原生worker_threads把CPU密集計算分散到多核心，免任何編譯步驟 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -18,6 +80,43 @@ To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-
 npm i w-trade-strategy
 ```
 依賴:`wsemi`、`w-data-csv`、`w-data-tdprovide`、`w-data-trade`、`w-dwdata-binance`、`w-trade-backtest`、`w-trade-solve`(`wsemi` 之依賴帶入原始碼所用之 `lodash-es` 與 `dayjs`,故 `package.json` 不另宣告).原始碼為 ESM、不設 `exports`,以深層路徑取用:`w-trade-strategy/src/WTradeStrategy.mjs`(聚合入口)或各模組(`w-trade-strategy/src/createPipeline.mjs` 等);`main` 指向 `dist/w-trade-strategy.umd.js`(`require('w-trade-strategy')`;dist 已將上述自有套件與 `wsemi` 之 `src/` 打包在內〔僅 `dayjs` 與 node 內建模組為外部引用〕,但不含 worker entry,需 `sweepSingle`／`sweepPairs`、`solve` 之 `workers > 0` 或 `recomputeStrategies` 者請用 ESM 深層路徑).
+
+## 用法
+以合成之 4hr K 線建一個小型策略庫(不連網;會在目前資料夾建立 `_demo_strategy/`):
+```js
+import WTradeStrategy from 'w-trade-strategy/src/WTradeStrategy.mjs'
+
+//合成 600 根 4hr K 線(實務上 source 預設 'binance': 先以 fetchData 或 prepare 自幣安下載)
+let n = 600
+let t0 = Date.UTC(2023, 0, 1)
+let timeOf = (i) => new Date(t0 + i * 4 * 3600 * 1000).toISOString().slice(0, 19)
+let arrPrice = []
+let c = 100
+for (let i = 0; i < n; i++) {
+    let o = c
+    c = Math.max(1, c + Math.sin(i * 0.31) * 2 + Math.cos(i * 0.11) * 1.5 + Math.sin(i * 0.017) * 0.8)
+    arrPrice.push({ time: timeOf(i), Open: o, High: Math.max(o, c) + 1, Low: Math.min(o, c) - 1, Close: c })
+}
+
+//createPipeline, 以設定建立管線; root 為工作根(各階段之產物皆寫於其下)
+let pl = WTradeStrategy.createPipeline({
+    root: './_demo_strategy',
+    name: 'DEMO',
+    symbol: 'DEMOUSDT',
+    interval: '4hr',
+    timeZone: 'UTC',
+    timeBegin: arrPrice[0].time,
+    source: { price: arrPrice },
+    train: { timeStart: arrPrice[0].time, timeEnd: arrPrice[n - 1].time },
+})
+
+//數據 → 因子 → 求解 1 輪(存檔門檻放寬以利示範)
+await pl.buildOhlc({ dropIncompleteLastBar: false })
+let rp = await pl.buildParams({ only: ['price_ohlc_close', 'price_ohlc_rsi', 'price_ohlc_macd'] })
+let st = await pl.solve({ mode: 'long', comps: '2,0,0', maxRounds: 1, thNumTrade: 1, thRWin: 0, thEqYr: -1e9, thsTp: [5], thsSl: [5], oml: { Np: 6, NContiguous: 3, Ng: 10 } })
+console.log(rp.nKeys > 0, st.stopReason, st.nStrategies > 0)
+// => true maxRounds true
+```
 
 #### Example:
 > **Link:** [[dev source code](https://github.com/yuda-lyu/w-trade-strategy/blob/master/g.mjs)]
@@ -375,6 +474,9 @@ console.log(v.counts, d.cross.nDown, d.cross.nThFallback, w.ok, w.namesSame)
 - index 校正之採納以分布形狀距離為準,未對求解品質做對照;可 `calibrateIndex: false` 退回起點值.
 - 本套件不含回測、挑選與下單;等效年化等績效欄位皆為訓練期內之值.
 - 基礎單位之交易規則以使用端給之現行規則套用於全部歷史;規則或緩衝改變屬口徑變更,須以 `recomputeStrategies` 重算策略庫.求解不讀 `cfg.settings` 之 `uTrade` 與 `rFee`(沿用 `estimKeys` 之 1 與 0.0005;給 `unit` 時只傳 `uIni` 與 `unit`).
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-trade-strategy/global.html).
 
 ## License
 [MIT](LICENSE)
