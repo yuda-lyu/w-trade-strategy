@@ -189,7 +189,7 @@ describe('路徑內判定與清空輸出夾(TS-19、TS-34)', function() {
             cfg = { fds: { ohlc: path.resolve(root, 'ohlc'), param: path.resolve(root, 'param'), strategies: fdIn, meta: path.resolve(root, 'meta') }, timeZone: 'Asia/Taipei', settings: { uIni: 10000 } }
         })
 
-        it('P05 relationOf: 名稱以..起首之子項(不存在者亦同)為aInB; 上層為bInA; 鄰夾與另一磁碟機為null', function() {
+        it('P05 relationOf: 名稱以..起首之子項(不存在者亦同)為aInB; 上層為bInA; 鄰夾為null; 另一磁碟機(未掛載)取不到實體路徑而拒', function() {
             fs.mkdirSync(path.resolve(fdTmp, 'rel', 'lib', '..made'), { recursive: true })
             let lib = path.resolve(fdTmp, 'rel', 'lib')
             let got = [
@@ -202,10 +202,11 @@ describe('路徑內判定與清空輸出夾(TS-19、TS-34)', function() {
             if (isWin) {
                 let drive = ['Q:', 'R:', 'Y:', 'Z:'].find((d) => !fs.existsSync(`${d}\\`))
                 assert.ok(drive, '前提: 有未掛載之磁碟機代號')
-                got.push(relationOf(`${drive}${lib.slice(2)}\\a`, lib))
+                //TS-45 各層皆不存在(未掛載之磁碟機)取不到實體路徑: 原本退回字串比較而得null, 現在throw(無法確認兩夾之關係即不執行)
+                assert.throws(() => relationOf(`${drive}${lib.slice(2)}\\a`, lib), (e) => /^無法取得資料夾之實體路徑\(.+\), 無法確認與原策略庫之關係, 不執行重算$/.test(e.message) && !e.message.includes(drive))
                 got.push(relationOf(path.resolve(lib.toUpperCase(), '..FOO'), lib))
             }
-            assert.deepStrictEqual(got, ['aInB', 'aInB', 'bInA', null, null, ...(isWin ? [null, 'aInB'] : [])])
+            assert.deepStrictEqual(got, ['aInB', 'aInB', 'bInA', null, null, ...(isWin ? ['aInB'] : [])])
         })
 
         it('P05 relationOf(檔案識別取不到): 含NUL字元之路徑位於基準夾內仍為aInB, 反向為bInA', function() {

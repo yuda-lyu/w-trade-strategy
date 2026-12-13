@@ -1,7 +1,7 @@
 import path from 'path'
 import get from 'lodash-es/get.js'
 import isestr from 'wsemi/src/isestr.mjs'
-import isp0int from 'wsemi/src/isp0int.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import saveData from 'w-dwdata-binance/src/saveData.mjs'
 import { rawPlanOf } from '../cfg.mjs'
 import { writeJson, nowIso } from '../util/fsx.mjs'
@@ -26,6 +26,31 @@ let MSG_PROXY = 'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with
 
 
 /**
+ * 取轉傳下載套件之時間選項timeBudget、timeGrace: 毫秒之非負整數(含數字字串, 轉為數值後轉傳; 上限2147483647, 同setTimeout), 無效(Infinity、NaN、'0x10'、小數、負值、超界等)視為未給而不含該鍵(K3), 由下載套件取預設
+ *
+ * @function
+ * @param {Object} [opt={}] 輸入設定物件(非一般物件視為皆未給)，預設{}
+ * @returns {Object} 回傳只含有效鍵之物件{timeBudget?,timeGrace?}，值皆為數值
+ * @example
+ *
+ * console.log(timeOptsOf({ timeBudget: '5000', timeGrace: Infinity }))
+ * // => { timeBudget: 5000 }
+ *
+ */
+let timeOptsOf = (opt = {}) => {
+    let rd = getOptReader('w-trade-strategy fetchBinance', opt)
+    let r = {}
+    for (let k of ['timeBudget', 'timeGrace']) {
+        let v = rd.int(k, undefined, { use: 'timer' }, 'an integer number of milliseconds from 0 to 2147483647')
+        if (v !== undefined) {
+            r[k] = v
+        }
+    }
+    return r
+}
+
+
+/**
  * 由幣安抓取K線數據(現貨價格與溢價指數)並以分段csv儲存至cfg.fds.raw
  *
  * 以w-dwdata-binance之saveData抓取，既有且完整之分段不重抓，最新分段每次必抓；cfg.useIndex為true時另抓溢價指數K線
@@ -39,8 +64,8 @@ let MSG_PROXY = 'invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with
  * @param {String} [opt.endpointPrice] 輸入價格K線端點，預設幣安現貨klines
  * @param {String} [opt.endpointIndex] 輸入溢價指數K線端點，預設幣安premiumIndexKlines
  * @param {*} [opt.proxy] 已移除，給了(undefined與null以外之任何值，含讀取拋錯)即reject`invalid opt.proxy: not supported, use NODE_USE_ENV_PROXY=1 with HTTPS_PROXY`(固定訊息、不含輸入值，先於任何連網、建夾、寫檔；不轉交下載套件、不忽略)。下載套件以執行環境內建之fetch送出請求，代理改為行程層級之設定：以環境變數NODE_USE_ENV_PROXY=1(Node 24)或啟動參數--use-env-proxy啟用，再以HTTPS_PROXY、HTTP_PROXY指定代理、NO_PROXY指定不經代理之主機；未啟用時不理會HTTPS_PROXY等變數
- * @param {Integer} [opt.timeBudget=0] 輸入每次呼叫處理舊分段之時間上限毫秒數，0代表不限
- * @param {Integer} [opt.timeGrace] 輸入名目收棒後之寬限毫秒數，未給時採saveData預設
+ * @param {Integer} [opt.timeBudget=0] 輸入每次呼叫處理舊分段之時間上限毫秒數，0代表不限，須為0至2147483647之整數(數字字串轉為數值)，無效視為未給(原本: isp0int收Infinity、'Infinity'、'0x10'並以原值轉傳，數字字串不轉型；現在: 逐鍵檢測並轉為數值；使用方須配合: 以Infinity表不限者改傳0)
+ * @param {Integer} [opt.timeGrace] 輸入名目收棒後之寬限毫秒數，未給時採saveData預設，須為0至2147483647之整數(數字字串轉為數值)，無效視為未給(同opt.timeBudget)
  * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示log布林值
  * @returns {Promise} 回傳Promise，resolve為{price,index}，各為saveData之回傳({timeKeep,timeLast,items}，須合併時另含aggregate{key,base,baseKey,count,utcOffset,fd,segments,missing})，不抓index時index為null
  * @example
@@ -84,12 +109,7 @@ let fetchBinance = async (cfg, opt = {}) => {
         fdData: cfg.fds.raw,
         useShowLog: get(opt, 'useShowLog', false) === true,
     }
-    if (isp0int(get(opt, 'timeBudget'))) {
-        common.timeBudget = opt.timeBudget
-    }
-    if (isp0int(get(opt, 'timeGrace'))) {
-        common.timeGrace = opt.timeGrace
-    }
+    Object.assign(common, timeOptsOf(opt)) //timeBudget、timeGrace: 有效者轉為數值後轉傳, 無效者不傳(由下載套件取預設)
     if (cfg.aggregateFrom !== undefined && cfg.aggregateFrom !== null) {
         common.aggregateFrom = cfg.aggregateFrom //有給時原樣轉傳; 未給時不傳, 由下載套件之預設('auto')決定(任何週期鍵同一規則, 不明傳'none')
     }
@@ -124,5 +144,5 @@ let fetchBinance = async (cfg, opt = {}) => {
 }
 
 
-export { ENDPOINT_PRICE, ENDPOINT_INDEX }
+export { ENDPOINT_PRICE, ENDPOINT_INDEX, timeOptsOf }
 export default fetchBinance

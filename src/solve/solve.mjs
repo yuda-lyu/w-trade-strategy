@@ -2,8 +2,9 @@ import path from 'path'
 import { Worker } from 'worker_threads'
 import get from 'lodash-es/get.js'
 import isfun from 'wsemi/src/isfun.mjs'
-import isnum from 'wsemi/src/isnum.mjs'
-import { prepareSolve, runRound, chkOml, chkSeed, roundRandomOf } from './solveRound.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import { prepareSolve, runRound, chkOml, omlOf, chkSeed, roundRandomOf } from './solveRound.mjs'
 import { serializableCfg } from '../cfg.mjs'
 import { ensureFolder, countJson } from '../util/fsx.mjs'
 import pathOptOf from '../util/chkPath.mjs'
@@ -33,6 +34,31 @@ let SOLVE_OPT_KEYS = Object.freeze([
 
 
 /**
+ * 取求解之併行數與停止條件數值: workers(非負整數, 0為本程序內循序)、maxStrategies、maxRounds、maxTimeMs(有限數值; 0與負值不設該停止條件)
+ *
+ * 數字字串轉為數值(檢測之值即使用之值); 無效(workers: 負值、小數、Infinity、'0x10'等取0; max*: Infinity、'Infinity'、'0x10'、NaN、非數值等取0即不設該條件, 原本以isnum收之並以原值比較); 非一般物件視為皆未給
+ *
+ * @function
+ * @param {Object} opt 輸入求解設定物件
+ * @returns {Object} 回傳{workers,maxStrategies,maxRounds,maxTimeMs}，值皆為數值
+ * @example
+ *
+ * console.log(JSON.stringify(limitsOf({ workers: '2', maxRounds: 'Infinity', maxTimeMs: 5000 })))
+ * // => {"workers":2,"maxStrategies":0,"maxRounds":0,"maxTimeMs":5000}
+ *
+ */
+let limitsOf = (opt) => {
+    let rd = getOptReader('w-trade-strategy createSolver', opt)
+    return {
+        workers: rd.int('workers', 0, { min: 0 }, 'a non-negative integer'),
+        maxStrategies: rd.num('maxStrategies', 0, {}, 'a finite number'),
+        maxRounds: rd.num('maxRounds', 0, {}, 'a finite number'),
+        maxTimeMs: rd.num('maxTimeMs', 0, {}, 'a finite number'),
+    }
+}
+
+
+/**
  * 建立求解器: 持續執行求解輪次擴建策略庫，提供事件回傳與停止條件
  *
  * 每輪為一次w-trade-solve estimFinder(隨機方向與指標組成，於訓練期率定門檻與止盈止損)，達門檻之策略由estimKeys寫入策略庫(同tkid僅於更佳時覆寫)
@@ -51,7 +77,7 @@ let SOLVE_OPT_KEYS = Object.freeze([
  * @param {String} [opt.fdStrategies] 輸入策略庫資料夾，預設cfg.fds.strategies(給了而非字串或含NUL字元即throw)；無法建立即throw固定訊息(見src/util/fsx.mjs)
  * @param {String} [opt.engine='fast'] 輸入評估核心，'fast'或'full'
  * @param {String} [opt.methodOml='RGA'] 輸入最佳化演算法，'RGA'、'DE'、'HS'、'PSO'或'ACO'
- * @param {Integer} [opt.workers=0] 輸入平行worker數，0為本程序內執行
+ * @param {Integer} [opt.workers=0] 輸入平行worker數，0為本程序內執行，須為非負整數(數字字串轉為數值)，無效取0(原本: 只認數值型之整數，數字字串'4'被靜默當0個worker; 現在: 數字字串轉為數值)
  * @param {Boolean} [opt.closeOnly=false] 輸入是否只用由Close推導之因子
  * @param {Array|String} [opt.comps] 輸入指標組成候選('a,b,c')，預設18種，依可用因子類別數自動過濾
  * @param {String} [opt.mode] 輸入固定交易方向'long'或'short'，未給時每輪隨機
@@ -69,9 +95,9 @@ let SOLVE_OPT_KEYS = Object.freeze([
  * @param {Function} [opt.funFilterKeysVolumn] 輸入成交量類因子key之過濾函數，規則同funFilterKeysNorm
  * @param {Integer} [opt.maxRoundsPerWorker] 輸入每個worker至多執行之輪數，僅workers大於0時有效；未給或非正整數為不限
  * @param {Object} [opt.oml] 輸入最佳化演算法設定(如Np、Ng、NContiguous)，原樣傳遞；不得含thsCond、levelNumTradeBounds、intervalSec、timeBasis(口徑鍵，一律以opt.<鍵>給；其值於攤平時會覆寫轉傳之口徑而繞過口徑標記)，含者於建立求解器時throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(先於任何建夾與寫檔)；亦不得含求解器保留之useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave(覆寫者使存檔前不經官方重跑、不寫口徑標記)與provideData(序列提供者，覆寫者使求解讀cfg.fds以外之序列)，含者throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
- * @param {Integer} [opt.maxStrategies] 輸入策略庫檔數達此即停
- * @param {Integer} [opt.maxRounds] 輸入總輪數上限
- * @param {Integer} [opt.maxTimeMs] 輸入總時長上限(毫秒)
+ * @param {Number} [opt.maxStrategies] 輸入策略庫檔數達此即停，須為有限數值(數字字串轉為數值)，無效(Infinity、'Infinity'、'0x10'、NaN等)視為未給，0與負值不設此條件(原本: isnum收Infinity、'0x10'並以原值比較；使用方須配合: 以Infinity表不限者改不給此鍵)
+ * @param {Number} [opt.maxRounds] 輸入總輪數上限，規則同opt.maxStrategies
+ * @param {Number} [opt.maxTimeMs] 輸入總時長上限(毫秒)，規則同opt.maxStrategies
  * @param {Function} [opt.shouldStop] 輸入自訂停止判斷(status) => Boolean，每輪結束檢查(起跑前與每個閘resolve後亦檢查)
  * @param {Function} [opt.gate] 輸入每輪放行前之資源閘async ({workerId,...status}) => {}，resolve後才起該輪(含workers>0各worker之第1輪)；用於CPU/RAM超限時延後放行；閘等待中停止條件成立則不起跑；閘拋錯記入errors並照常放行；workers>0時可為函數(於主程序執行，不傳入worker)
  * @param {Function} [opt.onReady] 輸入準備完成回呼({workerId,counts,comps,engine})
@@ -90,7 +116,7 @@ let SOLVE_OPT_KEYS = Object.freeze([
  */
 let createSolver = (cfg, opt = {}) => {
 
-    if (opt === null || typeof opt !== 'object' || Array.isArray(opt)) {
+    if (!isPlainObj(opt)) { //須為一般物件(null、陣列、Date、Map、類別實例皆拒)
         throw new Error(`invalid opt`)
     }
     let unknown = Object.keys(opt).filter((k) => !SOLVE_OPT_KEYS.includes(k))
@@ -104,16 +130,13 @@ let createSolver = (cfg, opt = {}) => {
     //seed, 求解之種子(只讀一次; 先於任何建夾、寫檔與輪次): 給了須為字串或有限數字(見chkSeed), 且opt.oml不得含random(含鍵即算; 兩者皆會驅動w-trade-solve之隨機取值); 未給為null(同既有)
     let seed = chkSeed(get(opt, 'seed', null))
     if (seed !== null) {
-        let omlS = get(opt, 'oml', null)
-        if (omlS && typeof omlS === 'object' && Object.keys(omlS).includes('random')) {
+        let omlS = omlOf(opt)
+        if (omlS !== null && Object.keys(omlS).includes('random')) {
             throw new Error('invalid opt.oml.random: must not be given with opt.seed')
         }
     }
 
-    let workers = get(opt, 'workers', 0)
-    if (!Number.isInteger(workers) || workers < 0) {
-        workers = 0
-    }
+    let { workers, maxStrategies, maxRounds, maxTimeMs } = limitsOf(opt)
     let vSt = pathOptOf(get(opt, 'fdStrategies'), 'opt.fdStrategies')
     let fdStrategies = vSt !== null ? path.resolve(vSt) : cfg.fds.strategies
 
@@ -121,10 +144,6 @@ let createSolver = (cfg, opt = {}) => {
     checkBasis(cfg, 'solve', { fdStrategies, optSolve: opt })
 
     ensureFolder(fdStrategies, vSt !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
-
-    let maxStrategies = isnum(opt.maxStrategies) ? opt.maxStrategies : 0
-    let maxRounds = isnum(opt.maxRounds) ? opt.maxRounds : 0
-    let maxTimeMs = isnum(opt.maxTimeMs) ? opt.maxTimeMs : 0
 
     let st = {
         state: 'idle',
@@ -417,5 +436,5 @@ let createSolver = (cfg, opt = {}) => {
 let solve = (cfg, opt = {}) => createSolver(cfg, opt).start()
 
 
-export { createSolver, solve, EVENT_KEYS, SOLVE_OPT_KEYS }
+export { createSolver, solve, limitsOf, EVENT_KEYS, SOLVE_OPT_KEYS }
 export default solve

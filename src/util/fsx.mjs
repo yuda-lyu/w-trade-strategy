@@ -4,6 +4,7 @@ import get from 'lodash-es/get.js'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
+import fsGetFilesInFolder from 'wsemi/src/fsGetFilesInFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
@@ -89,8 +90,20 @@ let writeJson = (fp, obj, opt = {}) => {
 }
 
 
+//jsonNamesIn, 資料夾內第1層json檔之檔名(含.json; 只列檔案, 名為x.json之資料夾與其連結不列入; 副檔名區分大小寫, 因下游讀取固定為`${key}.json`)
+let jsonNamesIn = (fd) => {
+    return fsGetFilesInFolder(fd, { levelLimit: 1 })
+        .map((v) => v.name)
+        .filter((f) => f.endsWith('.json'))
+}
+
+
 /**
  * 列舉資料夾內第1層json檔之主檔名(即序列key或策略檔名)
+ *
+ * 原本: 以readdirSync列名後只比對副檔名，名為x.json之資料夾亦被當成json檔(其後讀取、刪除、計數皆誤判)；
+ * 現在: 經wsemi之fsGetFilesInFolder只列檔案(資料夾與指向資料夾之連結不列入)；副檔名仍區分大小寫(下游固定讀取`${key}.json`，.JSON不屬本管線之產物)；
+ * 使用方須配合: 無(資料夾內不應有名為*.json之資料夾；有者不再被計入)。
  *
  * @function
  * @param {String} fd 輸入資料夾路徵字串
@@ -104,9 +117,7 @@ let listJsonKeys = (fd) => {
     if (!fsIsFolder(fd)) {
         return []
     }
-    return fs.readdirSync(fd)
-        .filter((f) => f.endsWith('.json'))
-        .map((f) => f.slice(0, -5))
+    return jsonNamesIn(fd).map((f) => f.slice(0, -5))
 }
 
 
@@ -130,8 +141,8 @@ let isEmptyArrayJson = (fp) => {
     if (/^\s*\[\s*[^\s\]]/.test(head)) {
         return false
     }
-    let v = readJsonOr(fp, null)
-    return Array.isArray(v) && v.length === 0
+    let v = readJsonOr(fp, null) //JSON解析結果(只可能為真陣列), 以isarr判定
+    return isarr(v) && v.length === 0
 }
 
 
@@ -175,13 +186,7 @@ let countJson = (fd) => {
     if (!fsIsFolder(fd)) {
         return 0
     }
-    let n = 0
-    for (let f of fs.readdirSync(fd)) {
-        if (f.endsWith('.json')) {
-            n++
-        }
-    }
-    return n
+    return jsonNamesIn(fd).length
 }
 
 

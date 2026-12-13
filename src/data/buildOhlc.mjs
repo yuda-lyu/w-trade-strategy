@@ -8,6 +8,7 @@ import flatten from 'lodash-es/flatten.js'
 import sortBy from 'lodash-es/sortBy.js'
 import last from 'lodash-es/last.js'
 import isnum from 'wsemi/src/isnum.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
@@ -57,10 +58,10 @@ let HEADS_INDEX = [
 let KEY_TIME = 'time'
 
 
-//cvRow, 數值字串轉數值、字串去前後空白
+//cvRow, 數值字串轉數值、字串去前後空白; 以isenum判定(只收有限之十進位數值或其字串: isnum另收Infinity、'Infinity'、'0x10'、'1e400'等, 經cdbl變為1.797e308或16而靜默寫入)
 let cvRow = (dt) => {
     each(dt, (v, k) => {
-        if (isnum(v)) {
+        if (isenum(v)) {
             dt[k] = cdbl(v)
         }
         else if (isestr(v)) {
@@ -73,6 +74,8 @@ let cvRow = (dt) => {
 
 /**
  * 讀取w-dwdata-binance saveData產出之分段csv資料夾，合併為K線陣列(僅保留heads欄位，數值字串轉數值)
+ *
+ * 只讀第1層之檔案，副檔名.csv不分大小寫(原本只認小寫.csv，'A.CSV'被略過；使用方須配合: 資料夾內大寫副檔名之csv現會被讀入，如不應讀入須移出該夾)；欄位值為Infinity、'Infinity'、'0x10'、'1e400'等isnum收而非有限十進位數值者即throw `invalid csv.<欄位>: must be a finite decimal number`(不含欄位值；原本經cdbl靜默寫入1.797e308或16)
  *
  * @function
  * @param {String} fdSrcCsv 輸入分段csv資料夾路徑字串
@@ -94,7 +97,7 @@ let readCsvFolder = async (fdSrcCsv, heads) => {
 
     let vfps = fsTreeFolder(fdSrcCsv, { levelLimit: 1 }) //僅第1層(分段檔與_gaps.json同夾; opt.levelLimit未給會窮舉全部層級, 故須明給1)
     vfps = filter(vfps, { isFolder: false })
-    vfps = filter(vfps, (v) => v.name.endsWith('.csv'))
+    vfps = filter(vfps, (v) => v.name.toLowerCase().endsWith('.csv')) //副檔名不分大小寫('A.CSV'亦讀)
     vfps = sortBy(vfps, 'name') //分段檔名為時間tag, 依名排序即依時間排序
 
     let rs = []
@@ -107,6 +110,9 @@ let readCsvFolder = async (fdSrcCsv, heads) => {
             let _dt = {}
             each(dt, (vv, kk) => {
                 if (kpHead[kk]) {
+                    if (isestr(vv) && isnum(vv) && !isenum(vv)) { //isnum收而isenum不收者(Infinity、'0x10'、'1e400'等): 原經cdbl靜默變為1.797e308或16, 現拒收(訊息不含欄位值)
+                        throw new Error(`invalid csv.${kk}: must be a finite decimal number`)
+                    }
                     _dt[kk] = vv
                 }
             })
@@ -123,6 +129,8 @@ let readCsvFolder = async (fdSrcCsv, heads) => {
 
 /**
  * 檢核與整理外部提供之K線陣列(各筆須含time與數值之Open/High/Low/Close；依time升序排序)
+ *
+ * 無效時之訊息為不含輸入值之固定詞彙: `invalid cfg.source.<cointpe>[<索引>].time: must be a time string 'YYYY-MM-DDTHH:mm:ss'`、`invalid cfg.source.<cointpe>[<索引>].<欄位>: must be a finite number`(原本回顯輸入值於括號內，且Infinity、'Infinity'、'0x10'亦視為數值；使用方比對訊息字串或以Infinity表缺值者須配合)；Open/High/Low/Close以外之額外欄位不檢核：有限十進位數值之字串轉為數值，其餘字串(含'Infinity'、'0x10')只去前後空白而原樣保留(原本isnum收者經cdbl靜默變為1.797e308或16)
  *
  * @function
  * @param {Array} arr 輸入K線陣列
@@ -144,11 +152,11 @@ let normalizeExternal = (arr, cointpe) => {
     }
     let rs = map(arr, (v, i) => {
         if (!istime(get(v, KEY_TIME, ''))) {
-            throw new Error(`cfg.source.${cointpe}[${i}].time[${get(v, KEY_TIME)}]須為'YYYY-MM-DDTHH:mm:ss'`)
+            throw new Error(`invalid cfg.source.${cointpe}[${i}].time: must be a time string 'YYYY-MM-DDTHH:mm:ss'`) //不回顯輸入值(K9)
         }
         for (let k of ['Open', 'High', 'Low', 'Close']) {
-            if (!isnum(v[k])) {
-                throw new Error(`cfg.source.${cointpe}[${i}].${k}[${v[k]}]須為數值`)
+            if (!isenum(v[k])) {
+                throw new Error(`invalid cfg.source.${cointpe}[${i}].${k}: must be a finite number`)
             }
         }
         return cvRow({ ...v })

@@ -13,6 +13,8 @@ import isbol from 'wsemi/src/isbol.mjs'
 import isday from 'wsemi/src/isday.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import pathOptOf, { chkPathStr } from './util/chkPath.mjs'
 import { chkWallClockBound } from './util/wallClock.mjs'
 
@@ -124,7 +126,7 @@ let intervalSec = (interval, fallback = null) => {
     if (given !== null) {
         return given
     }
-    throw new Error(`invalid interval[${interval}], 非內建週期(${Object.keys(INTERVALS).join(', ')})時須給cfg.intervalSec`)
+    throw new Error(`invalid cfg.interval: must be one of ${Object.keys(INTERVALS).join(', ')} unless cfg.intervalSec is given`) //不回顯輸入值(K9)
 }
 
 
@@ -253,7 +255,9 @@ let rawKeyOf = (cfg) => {
  * train為訓練期{timeStart,timeEnd[,timeEndByMode:{long,short}]}, 為最佳化求解與普測之評估區間; timeEnd(與timeEndByMode)為最後一根納入之K線之開盤時刻(該根整根納入; 每根1日而期間止於D日00:00者應寫D−1日00:00); 未給時僅能執行數據與參數階段
  * 牆鐘界線(dayStart之00:00〔抓取起點，亦為timeBegin未給時之預設；恆檢〕、給了之timeBegin、train之timeStart、timeEnd、timeEndByMode；各於其格式檢核通過後立即檢)落在timeZone之空窗(日光節約開始等不存在之牆鐘)或重複之小時(日光節約結束等對應兩個時刻之牆鐘)即throw `invalid <cfg.timeBegin|cfg.dayStart|cfg.train.timeStart|cfg.train.timeEnd|cfg.train.timeEndByMode.long|cfg.train.timeEndByMode.short>: must not be in a skipped or repeated hour of cfg.timeZone`(不含輸入值；判定見util/wallClock.mjs之wallClockKindOf)；無日光節約之時區(UTC、1980年以後之Asia/Taipei)不受影響；timeZone無效者不在此檢(由各階段建立時間函數處拋)
  * settings為策略之資金與手續費(預設{uIni:1000,uTrade:1,rFee:0.0005}); 可另給unit(基礎單位{rule,buffer,units}, 見normalizeUnit; rule須記asOf與source), 給予時普測、求解與策略庫重算之每單名義依基礎單位, uIni為研究用本金(須為有效正數, 數字或數字字串, 通過即轉為數值; 只作策略庫重算統計超過者之基準, 只列不判, 普測與求解不以之判定), unit內之數字字串亦轉為數值後落地, unit隨策略檔落地; 未給unit時行為不變(uIni等設定原樣)
- * cfg之鍵只認CFG_KEYS，打錯之鍵拋錯(靜默接受會使正名鍵維持預設而無人察覺)
+ * cfg之鍵只認CFG_KEYS，打錯之鍵拋錯(靜默接受會使正名鍵維持預設而無人察覺)；cfg須為一般物件(陣列、Date、Map、類別實例皆拒，throw `invalid cfg`)，頂層之鍵只讀其自有屬性(繼承而來之鍵不讀；巢狀之train、train.timeEndByMode、fds內之鍵維持原讀法，不在此限)
+ * 決定資料口徑之鍵嚴格讀取(輸入參數之檢測機制K3例外): dayStart(須為有效日期字串'YYYY-MM-DD')、timeBegin(須為有效時間字串'YYYY-MM-DDTHH:mm:ss')、useIndex(須為布林)、timeZone(須為非空字串)給了(非undefined、null)而不合即throw `invalid cfg.<鍵>: must be <描述>`(不含輸入值)，未給取預設。原本: 靜默改用預設(如dayStart:'2021/05/01'或'2022-02-30'得'2020-01-01'、useIndex:'false'得true、timeZone非字串得'Asia/Taipei'); 不足: 使用者以為已指定而資料口徑悄悄不同; 現在: 拒收; 使用方須配合: 給了者須為有效值，不指定請省略該鍵或給null(空字串不再視為未給)
+ * root、name、symbol、interval無效之訊息改為不含輸入值之固定詞彙(`invalid cfg.root: must be a folder path string`、`invalid cfg.<name|symbol|interval>: must be a non-empty string`、`invalid cfg.interval: must be one of <內建週期> unless cfg.intervalSec is given`，train之時間字串同，原本回顯輸入值於括號內，Symbol等值使訊息組裝本身拋TypeError)，使用方比對訊息字串者須配合
  * 路徑: root須為資料夾路徑字串；fds各鍵未給(undefined、null或空字串)取root下之同名子夾；root與fds各鍵給了而非字串即throw `invalid cfg.<root|fds.<鍵>>: must be a folder path string`，含NUL字元即throw `invalid cfg.<root|fds.<鍵>>: must not contain a NUL character`(訊息不含輸入值)
  *
  * @function
@@ -272,8 +276,24 @@ let rawKeyOf = (cfg) => {
  */
 let normalizeCfg = (cfg = {}) => {
 
-    if (cfg === null || typeof cfg !== 'object' || Array.isArray(cfg)) {
+    if (!isPlainObj(cfg)) { //須為一般物件(陣列、Date、Map、類別實例皆拒; 只讀自有屬性)
         throw new Error(`invalid cfg`)
+    }
+
+    //rd, cfg各鍵之讀取(只讀自有屬性、每鍵只取一次; 讀取拋錯者視為未給, 嚴格鍵另拋錯)
+    let rd = getOptReader('w-trade-strategy normalizeCfg', cfg)
+
+    //strictOf, 嚴格讀取之鍵(K3例外: 決定資料口徑之鍵): 未給(undefined、null)回傳undefined, 給了而不合ok或讀取拋錯即拋固定訊息(V19, 不含輸入值); 訊息以cfg.為首(getOptReader之rd.strict訊息固定以opt.為首, 不適用)
+    let strictOf = (key, ok, desc) => {
+        let st = rd.status(key)
+        if (st === 'absent') {
+            return undefined
+        }
+        let v = rd.read(key)
+        if (st !== 'given' || !ok(v)) {
+            throw new Error(`invalid cfg.${key}: must be ${desc}`)
+        }
+        return v
     }
 
     //keys, 不認得之鍵即拋錯(已正規化之cfg再傳入時, 其衍生鍵略過不計, 使normalizeCfg可重入)
@@ -283,44 +303,38 @@ let normalizeCfg = (cfg = {}) => {
     }
 
     //root
-    let root = get(cfg, 'root', '')
+    let root = rd.read('root')
     if (root === undefined || root === null || root === '') {
-        throw new Error(`invalid cfg.root[${root}]`)
+        throw new Error(`invalid cfg.root: must be a folder path string`) //不回顯輸入值(K9)
     }
     root = path.resolve(chkPathStr(root, 'cfg.root'))
 
-    //name, symbol, interval
-    let name = get(cfg, 'name', '')
+    //name, symbol, interval(必須參數, 無效即拋固定訊息, 不回顯輸入值)
+    let name = rd.read('name')
     if (!isestr(name)) {
-        throw new Error(`invalid cfg.name[${name}]`)
+        throw new Error(`invalid cfg.name: must be a non-empty string`)
     }
-    let symbol = get(cfg, 'symbol', '')
+    let symbol = rd.read('symbol')
     if (!isestr(symbol)) {
-        throw new Error(`invalid cfg.symbol[${symbol}]`)
+        throw new Error(`invalid cfg.symbol: must be a non-empty string`)
     }
-    let interval = get(cfg, 'interval', '')
+    let interval = rd.read('interval')
     if (!isestr(interval)) {
-        throw new Error(`invalid cfg.interval[${interval}]`)
+        throw new Error(`invalid cfg.interval: must be a non-empty string`)
     }
-    let isec = intervalSec(interval, get(cfg, 'intervalSec', null))
+    let isec = intervalSec(interval, rd.read('intervalSec') ?? null)
 
     //timeBasis, 時間口徑(給予時以回測套件之parseBarTime檢核, 與回測各路徑同一函數; 'span'須有intervalSec, 此處恆有); 未給(含null)為null, 不出現於回傳
-    let timeBasis = get(cfg, 'timeBasis', null)
-    if (timeBasis !== null && timeBasis !== undefined) {
+    let timeBasis = rd.read('timeBasis') ?? null
+    if (timeBasis !== null) {
         timeBasis = parseBarTime({ intervalSec: isec, timeBasis }, 'cfg').timeBasis
     }
-    else {
-        timeBasis = null
-    }
 
-    //timeZone, 時間字串所用之固定時區(與數據一致, 變更時須換新工作根)
-    let timeZone = get(cfg, 'timeZone', '')
-    if (!isestr(timeZone)) {
-        timeZone = 'Asia/Taipei'
-    }
+    //timeZone, 時間字串所用之固定時區(與數據一致, 變更時須換新工作根); 決定資料口徑, 給了而非非空字串即拋錯(原本靜默改用'Asia/Taipei', 使用者以為已指定); 未給取'Asia/Taipei'
+    let timeZone = strictOf('timeZone', isestr, 'a non-empty string') ?? 'Asia/Taipei'
 
     //source
-    let source = get(cfg, 'source', 'binance')
+    let source = rd.read('source') ?? 'binance'
     if (source !== 'binance' && !iseobj(source)) {
         throw new Error(`invalid cfg.source, 須為'binance'或{price,index}`)
     }
@@ -328,27 +342,24 @@ let normalizeCfg = (cfg = {}) => {
         throw new Error(`invalid cfg.source.price, 外部數據須提供price(K線陣列或回傳K線陣列之函數)`)
     }
 
-    //useIndex
-    let useIndex = get(cfg, 'useIndex', null)
-    if (!isbol(useIndex)) {
+    //useIndex, 決定資料口徑(是否含index), 給了而非布林即拋錯(原本靜默依source改用預設, 如'false'得true); 未給外部數據未給index時為false, 其餘為true
+    let useIndex = strictOf('useIndex', isbol, 'a boolean')
+    if (useIndex === undefined) {
         useIndex = !(iseobj(source) && source.index === undefined) //外部數據未給index時預設false
     }
     if (useIndex && iseobj(source) && source.index === undefined) {
         throw new Error(`cfg.useIndex為true但cfg.source未提供index`)
     }
 
-    //dayStart, 抓取起始日
-    let dayStart = get(cfg, 'dayStart', '')
-    if (!isday(dayStart)) {
-        dayStart = '2020-01-01'
-    }
+    //dayStart, 抓取起始日; 決定資料口徑, 給了而非有效日期字串即拋錯(原本靜默改用'2020-01-01', 如'2021/05/01'、'2022-02-30'); 未給取'2020-01-01'
+    let dayStart = strictOf('dayStart', isday, `a date string 'YYYY-MM-DD'`) ?? '2020-01-01'
     //  牆鐘界線之檢核(本函數各界線同): 界線之牆鐘標籤落在timeZone之空窗或重複之小時(不唯一對應一個時刻)即throw(收嚴; 訊息不含輸入值), 於該界線格式檢核通過後立即檢, 先於任何建夾、查檔與計算; timeZone無效者不在此檢(由各階段建立時間函數處拋)
     //  dayStart之00:00為抓取起點, 亦為timeBegin未給時之預設, 恆檢(訊息名為cfg.dayStart)
     chkWallClockBound(`${dayStart}T00:00:00`, timeZone, 'cfg.dayStart')
 
-    //timeBegin, 數據保留起點(早於此之K線不寫入ohlc)
-    let timeBegin = get(cfg, 'timeBegin', '')
-    if (istime(timeBegin)) {
+    //timeBegin, 數據保留起點(早於此之K線不寫入ohlc); 決定資料口徑, 給了而非有效時間字串即拋錯(原本靜默改用dayStart之00:00); 未給取dayStart之00:00
+    let timeBegin = strictOf('timeBegin', istime, `a time string 'YYYY-MM-DDTHH:mm:ss'`)
+    if (timeBegin !== undefined) {
         chkWallClockBound(timeBegin, timeZone, 'cfg.timeBegin')
     }
     else {
@@ -357,10 +368,7 @@ let normalizeCfg = (cfg = {}) => {
 
     //aggregateFrom, 幣安下載之取得方式(轉傳w-dwdata-binance之opt.aggregateFrom: 'none'、'auto'或基底週期鍵); 只用於source為'binance', 未給(含null)不出現於回傳(由下載套件依週期鍵決定預設)
     //  interval為下載套件之週期鍵(或給了aggregateFrom)者, 以其getIntervalPlan(不連網)先行檢核aggregateFrom與timeZone(須合併時須為固定偏移), 無效即throw(訊息原樣), 先於任何連網、建夾、寫檔
-    let aggregateFrom = get(cfg, 'aggregateFrom', null)
-    if (aggregateFrom === undefined) {
-        aggregateFrom = null
-    }
+    let aggregateFrom = rd.read('aggregateFrom') ?? null
     if (aggregateFrom !== null && source !== 'binance') {
         throw new Error(`invalid cfg.aggregateFrom: must be used with cfg.source 'binance'`)
     }
@@ -369,23 +377,23 @@ let normalizeCfg = (cfg = {}) => {
     }
 
     //train
-    let train = get(cfg, 'train', null)
-    if (train !== null && train !== undefined) {
+    let train = rd.read('train') ?? null
+    if (train !== null) {
         if (!iseobj(train)) {
             throw new Error(`invalid cfg.train`)
         }
         let ts = get(train, 'timeStart', '')
         let te = get(train, 'timeEnd', '')
         if (!istime(ts)) {
-            throw new Error(`invalid cfg.train.timeStart[${ts}], 須為'YYYY-MM-DDTHH:mm:ss'`)
+            throw new Error(`invalid cfg.train.timeStart: must be a time string 'YYYY-MM-DDTHH:mm:ss'`) //不回顯輸入值(K9)
         }
         chkWallClockBound(ts, timeZone, 'cfg.train.timeStart')
         if (!istime(te)) {
-            throw new Error(`invalid cfg.train.timeEnd[${te}], 須為'YYYY-MM-DDTHH:mm:ss'`)
+            throw new Error(`invalid cfg.train.timeEnd: must be a time string 'YYYY-MM-DDTHH:mm:ss'`)
         }
         chkWallClockBound(te, timeZone, 'cfg.train.timeEnd')
         if (!(ts < te)) {
-            throw new Error(`cfg.train.timeStart[${ts}]須早於timeEnd[${te}]`)
+            throw new Error(`invalid cfg.train.timeStart: must be earlier than cfg.train.timeEnd`)
         }
         let tebm = get(train, 'timeEndByMode', null)
         let timeEndByMode = {}
@@ -394,7 +402,7 @@ let normalizeCfg = (cfg = {}) => {
                 let t = get(tebm, mode, '')
                 if (isestr(t)) {
                     if (!istime(t)) {
-                        throw new Error(`invalid cfg.train.timeEndByMode.${mode}[${t}]`)
+                        throw new Error(`invalid cfg.train.timeEndByMode.${mode}: must be a time string 'YYYY-MM-DDTHH:mm:ss'`)
                     }
                     chkWallClockBound(t, timeZone, `cfg.train.timeEndByMode.${mode}`)
                     timeEndByMode[mode] = t

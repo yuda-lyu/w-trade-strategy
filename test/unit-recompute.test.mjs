@@ -1156,6 +1156,9 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         await assert.rejects(rc(cfgU, { mode: 'write', fdOut: fdOutC, fdReport }))
         let rep = JSON.parse(fs.readFileSync(path.resolve(fdReport, 'report_write.json'), 'utf8'))
         assert.ok(typeof rep.crashed === 'string' && rep.crashed.length > 0, 'C12 標crashed')
+        //TS-45 改名失敗(目標為資料夾)以固定訊息拋出: 只帶錯誤碼, 不含路徑與原生訊息(修前拋原生EPERM訊息, 含fdOut之路徑)
+        assert.ok(rep.crashed.includes('invalid opt.fdOut: must allow writing strategy files (unknown)'), `C12 crashed=${rep.crashed}`)
+        assert.ok(!rep.crashed.includes(fdOutC) && !/EPERM|operation not permitted/i.test(rep.crashed), 'C12 訊息不含路徑與原生訊息')
         assert.deepStrictEqual([rep.complete, rep.ok], [false, false])
         assert.strictEqual(fs.existsSync(path.resolve(fdReport, 'recompute.lock')), false) //C11 例外亦釋放
         assert.ok(fs.existsSync(path.resolve(fdOutC, `${fns[1]}.tmp-recompute`)), '前提: 留有暫存檔')
@@ -1166,6 +1169,34 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         assert.deepStrictEqual([r2.ok, r2.namesSame, r2.crashed], [true, true, null])
         assert.deepStrictEqual(fs.readdirSync(fdOutC).sort(), fns) //C10 殘留暫存檔已清除
         assert.deepStrictEqual(snapshot(fdLib), before) //C10 續跑後原庫亦不變
+    })
+
+    it('C12b TS-45 暫存檔改名為輸出檔失敗之錯誤碼與重試次數: EPERM(Windows上重試5次共6次嘗試, 他平台1次)與EXDEV(不重試, 1次)皆以固定訊息帶其錯誤碼, 不含路徑與原生訊息', async function() {
+        this.timeout(60000)
+        let isWin = process.platform === 'win32'
+        for (let [code, nWant] of [['EPERM', isWin ? 6 : 1], ['EXDEV', 1], [undefined, 1]]) { //undefined: 錯誤無字串之碼(Error而code非字串者)取unknown, 不帶undefined
+            let fdOutE = path.resolve(fdTmp, `out-rn-${code}`)
+            let fdReport = path.resolve(fdTmp, `rep-rn-${code}`)
+            let rn = fs.renameSync
+            let n = 0
+            fs.renameSync = (a, b, ...rest) => {
+                if (String(a).endsWith('.tmp-recompute') && path.resolve(String(b)).startsWith(fdOutE)) {
+                    n++
+                    throw Object.assign(new Error(`${code}: native message with path ${String(b)}`), { code })
+                }
+                return rn.call(fs, a, b, ...rest)
+            }
+            try {
+                await assert.rejects(rc(cfgU, { mode: 'write', fdOut: fdOutE, fdReport, limit: 1 }))
+            }
+            finally {
+                fs.renameSync = rn
+            }
+            let rep = JSON.parse(fs.readFileSync(path.resolve(fdReport, 'report_write.json'), 'utf8'))
+            assert.ok(rep.crashed.includes(`invalid opt.fdOut: must allow writing strategy files (${code ?? 'unknown'})`), `${code} crashed=${rep.crashed}`)
+            assert.ok(!rep.crashed.includes(fdOutE) && !rep.crashed.includes('native message'), `${code} 訊息不含路徑與原生訊息`)
+            assert.strictEqual(n, nWant, `${code} 改名之嘗試次數`)
+        }
     })
 
     it('C13 檔名與檔內交易次數級距不一致之舊檔: 只列nameMismatch(不擋), 輸出沿用原檔名; onProgress拋錯只計數不中斷', async function() {
@@ -1186,6 +1217,33 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         assert.deepStrictEqual([rw.ok, rw.namesSame, rw.nameMismatch.n], [true, true, 1])
         assert.ok(listJson(fdOutN).includes(fnBad)) //輸出沿用原檔名
         assert.deepStrictEqual(snapshot(fd), before) //C10
+    })
+
+    it('C14 組檔名所用之keys: 檔內有keys(真陣列)者以之為準, 缺keys之舊檔改取conds之key; checkInvariant與重算皆然(缺keys時checkInvariant不拋錯、verify之nameMismatch為0; keys與檔名所由之key不同者列nameMismatch)', async function() {
+        let d = readJ(fdLib, fns[0])
+        assert.ok(Array.isArray(d.keys) && d.keys.length > 0 && d.keys.length === d.conds.length, 'C14 前提: 求解所落地之檔含keys且與conds各key同長')
+        assert.deepStrictEqual(d.keys, d.conds.map((x) => x.key), 'C14 前提: 落地之keys同conds之key序')
+        //checkInvariant: 缺keys之舊檔(genStrategyFileName對undefined之keys拋錯, 故須改取conds之key)
+        let { keys: dropped, ...legacy } = d
+        assert.deepStrictEqual(checkInvariant(legacy, settingsU(legacy), legacy.summary), [])
+        assert.deepStrictEqual(checkInvariant(legacy, settingsU(legacy), { ...legacy.summary, numTrade: legacy.summary.numTrade * 10 + 7 }), ['numTrade', '(fileName)'])
+        assert.deepStrictEqual(checkInvariant({ ...legacy, keys: 'not-an-array' }, settingsU(legacy), legacy.summary), []) //keys非真陣列視同缺
+
+        //重算verify: 缺keys之舊檔照常ok且無nameMismatch
+        let fdL = copyLib(path.resolve(fdTmp, 'lib-nokeys'))
+        let dl = readJ(fdL, fns[0])
+        delete dl.keys
+        fs.writeFileSync(path.resolve(fdL, fns[0]), JSON.stringify(dl), 'utf8')
+        let rl = await rc(base, { mode: 'verify', fdIn: fdL, fdReport: path.resolve(fdTmp, 'rep-nokeys') })
+        assert.deepStrictEqual([rl.ok, rl.nFailures, rl.counts.ok, rl.nameMismatch.n], [true, 0, fns.length, 0])
+
+        //keys存在而與conds之key不同者(檔名所由之tid依keys縮寫): 以keys組檔名, 與檔名不一致即列nameMismatch(若改取conds之key則無此差異, 故此案有鑑別力)
+        let fdK = copyLib(path.resolve(fdTmp, 'lib-keysdiff'))
+        let dk = readJ(fdK, fns[0])
+        dk.keys = dk.keys.map((k) => `${k}-other`)
+        fs.writeFileSync(path.resolve(fdK, fns[0]), JSON.stringify(dk), 'utf8')
+        let rk = await rc(base, { mode: 'verify', fdIn: fdK, fdReport: path.resolve(fdTmp, 'rep-keysdiff') })
+        assert.deepStrictEqual(rk.nameMismatch, { n: 1, list: [fns[0]] })
     })
 
     it('C2/V19/V20 選項檢核: write未給fdOut、dry無目標unit、mode無效、files無效或含不存在者、unit無效、takeLimit與limit非整數、write關閉stopOnError、thEqYr非有效數字、uIni非有效正數皆throw(V19格式, 訊息不含輸入值)', async function() {

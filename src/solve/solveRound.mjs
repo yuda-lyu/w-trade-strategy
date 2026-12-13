@@ -5,7 +5,9 @@ import sample from 'lodash-es/sample.js'
 import isestr from 'wsemi/src/isestr.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import isnum from 'wsemi/src/isnum.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
@@ -81,11 +83,12 @@ let classifyKeys = (keys) => {
  *
  */
 let parseComps = (c) => {
-    let cs = String(c).split(',').map((x) => Number(x))
-    if (cs.length !== 3 || cs.some((x) => !Number.isInteger(x) || x < 0)) {
-        throw new Error(`invalid comps[${c}], 須為'a,b,c'三個非負整數`)
+    let xs = String(c).split(',')
+    //逐項以iseint判定(十進位整數字串, 去頭尾空白): 空項('2,,1')、' ,1,1'、'0x1,0,0'、小數、Infinity等皆拒(原以Number逐項轉型, 空字串與空白轉為0、'0x1'轉為1而通過); 訊息不含輸入值
+    if (xs.length !== 3 || xs.some((x) => !iseint(x, { min: 0 }))) {
+        throw new Error(`invalid comps: must be 'a,b,c' of three non-negative integers`)
     }
-    return cs
+    return xs.map((x) => Number(x))
 }
 
 
@@ -234,11 +237,63 @@ let OML_RESERVED_KEYS = Object.freeze(['useRunStrategyBeforeSave', 'funRunStrate
 
 
 /**
+ * 取轉傳w-trade-solve之存檔門檻: thNumTrade、thRWin、thREquivalentCumuProfitOrLossFinalNormYear與其別名thEqYr(兩者皆給時以thEqYr為準)
+ *
+ * 值須為有限數值(數字字串轉為數值後轉傳，檢測之值即使用之值)；無效(Infinity、'Infinity'、'0x10'、'1e400'、NaN、非數值)視為未給而不含該鍵(原本以isnum收之並以原值轉傳，使存檔門檻成為Infinity或字串；使用方須配合: 以Infinity表全部不存檔者改傳極大有限數值)
+ *
+ * @function
+ * @param {Object} opt 輸入求解設定物件(非一般物件視為皆未給)
+ * @returns {Object} 回傳只含有效鍵之物件
+ * @example
+ *
+ * console.log(JSON.stringify(thOptsOf({ thNumTrade: '5', thRWin: 'Infinity', thEqYr: 0.1 })))
+ * // => {"thNumTrade":5,"thREquivalentCumuProfitOrLossFinalNormYear":0.1}
+ *
+ */
+let thOptsOf = (opt) => {
+    let rd = getOptReader('w-trade-strategy runRound', opt)
+    let o = {}
+    for (let k of ['thNumTrade', 'thRWin', 'thREquivalentCumuProfitOrLossFinalNormYear']) {
+        let v = rd.num(k, undefined, {}, 'a finite number')
+        if (v !== undefined) {
+            o[k] = v
+        }
+    }
+    let thEqYr = rd.num('thEqYr', undefined, {}, 'a finite number')
+    if (thEqYr !== undefined) {
+        o.thREquivalentCumuProfitOrLossFinalNormYear = thEqYr //別名: 最低等效年化(比例, 如0.15)
+    }
+    return o
+}
+
+
+/**
+ * 取opt.oml(最佳化演算法設定): 為一般物件(isPlainObj)者回傳之，其餘(未給、null、陣列、Date、Map、類別實例等)為null
+ *
+ * 檢測(chkOml)、與opt.seed或opt.random之衝突檢查、攤平三處共用，使被檢者即被攤平者
+ * 原本: 只排除null與非物件，陣列、Date、Map與類別實例仍被檢查並以其自有屬性攤平；現在: 視為未給；使用方須配合: 最佳化演算法設定須以一般物件給
+ *
+ * @function
+ * @param {Object} opt 輸入求解設定物件
+ * @returns {Object|null} 回傳oml之一般物件或null
+ * @example
+ *
+ * console.log(omlOf({ oml: { Np: 20 } }), omlOf({ oml: [1] }), omlOf({}))
+ * // => { Np: 20 } null null
+ *
+ */
+let omlOf = (opt) => {
+    let oml = get(opt, 'oml', null)
+    return isPlainObj(oml) ? oml : null
+}
+
+
+/**
  * 檢測opt.oml(最佳化演算法設定，如Np、Ng，攤平後原樣傳遞)不含口徑鍵(OML_BASIS_KEYS)與求解器保留之鍵(OML_RESERVED_KEYS)
  *
  * oml之鍵於攤平時會覆寫轉傳給w-trade-solve之同名口徑(thsCond、levelNumTradeBounds、intervalSec、timeBasis)，而工作根之口徑標記只記opt.<鍵>之值，故含口徑鍵者可繞過標記；含者即throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(固定訊息，不含輸入值)，口徑鍵一律以opt.<鍵>給(intervalSec、timeBasis由cfg決定)
  * 含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔; provideData: 決定回測所讀之序列，覆寫者使求解讀cfg.fds以外之序列)者即throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
- * oml為null、未給或非物件者不檢(同攤平之條件)
+ * oml為null、未給或非一般物件者不檢，亦不攤平(以omlOf取之：原本只排除null與非物件，陣列、Date、Map與類別實例仍被檢查並以其自有屬性攤平；現在這些視為未給；使用方須配合: 最佳化演算法設定須以一般物件給)
  *
  * @function
  * @param {Object} opt 輸入求解設定物件
@@ -251,8 +306,8 @@ let OML_RESERVED_KEYS = Object.freeze(['useRunStrategyBeforeSave', 'funRunStrate
  *
  */
 let chkOml = (opt) => {
-    let oml = get(opt, 'oml', null)
-    if (oml === null || typeof oml !== 'object') {
+    let oml = omlOf(opt)
+    if (oml === null) {
         return
     }
     let ks = Object.keys(oml)
@@ -390,8 +445,8 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
         if (!isfun(random)) {
             throw new Error('invalid opt.random: must be a function')
         }
-        let omlR = get(opt, 'oml', null)
-        if (omlR && typeof omlR === 'object' && Object.keys(omlR).includes('random')) {
+        let omlR = omlOf(opt)
+        if (omlR !== null && Object.keys(omlR).includes('random')) {
             throw new Error('invalid opt.oml.random: must not be given with opt.random')
         }
     }
@@ -460,17 +515,10 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
         o.funRunStrategyCustom = prep.fast
     }
     Object.assign(o, solveFwdOf(opt)) //thsTp、thsSl、thsCond、levelNumTradeBounds給了即原樣轉傳(含無效值: 由w-trade-solve檢測並拋錯, 錯誤原樣上拋)
-    for (let k of ['thNumTrade', 'thRWin', 'thREquivalentCumuProfitOrLossFinalNormYear']) {
-        if (isnum(opt[k])) {
-            o[k] = opt[k]
-        }
-    }
-    if (isnum(get(opt, 'thEqYr'))) {
-        o.thREquivalentCumuProfitOrLossFinalNormYear = opt.thEqYr //別名: 最低等效年化(比例, 如0.15)
-    }
+    Object.assign(o, thOptsOf(opt)) //th*, 存檔門檻(見thOptsOf)
     chkOml(opt) //oml不得含口徑鍵(攤平會覆寫轉傳之口徑而繞過口徑標記; createSolver已先檢查, 直接呼叫runRound者亦同)
-    let oml = get(opt, 'oml', null)
-    if (oml && typeof oml === 'object') {
+    let oml = omlOf(opt)
+    if (oml !== null) {
         o = { ...o, ...oml } //最佳化演算法設定(Np、Ng、NContiguous等, 原樣傳遞至w-optimization)
     }
 
@@ -515,5 +563,5 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
 }
 
 
-export { COMPS_ALL, OML_BASIS_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, solveFwdOf, chkSeed, roundRandomOf, runRound }
+export { COMPS_ALL, OML_BASIS_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, omlOf, thOptsOf, solveFwdOf, chkSeed, roundRandomOf, runRound }
 export default runRound

@@ -1,6 +1,9 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import isPidAlive from 'wsemi/src/isPidAlive.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
+import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 
 
 /**
@@ -19,16 +22,8 @@ let LOCK_NAME = 'recompute.lock'
 let LOCK_FRESH_MS = 60000
 
 
-//isPidAlive, 行程是否存在(EPERM代表存在而無權限)
-let isPidAlive = (pid) => {
-    try {
-        process.kill(pid, 0)
-        return true
-    }
-    catch (err) {
-        return err.code === 'EPERM'
-    }
-}
+//tmpOf, 同資料夾之暫存檔路徑(<目標檔名>.<pid>.<8碼英數>.tmp; wsemi之genTmpFilePath於前綴逾150位元組時截斷之, 鎖檔名遠短於此)
+let tmpOf = (fp) => genTmpFilePath('tmp', { prefix: `${path.basename(fp)}.`, fd: path.dirname(fp) })
 
 //readRaw, 讀鎖檔之原文, 讀不到時為null
 let readRaw = (fp) => {
@@ -53,7 +48,7 @@ let parseLock = (raw) => {
 
 //createAtomic, 內容先寫入暫存檔再以linkSync建立鎖檔(已存在即回false), 鎖檔一出現即有完整內容
 let createAtomic = (fpLock, content) => {
-    let tmp = `${fpLock}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+    let tmp = tmpOf(fpLock)
     fs.writeFileSync(tmp, content, 'utf8')
     try {
         fs.linkSync(tmp, fpLock)
@@ -70,25 +65,19 @@ let createAtomic = (fpLock, content) => {
     }
 }
 
-//replaceAtomic, 內容先寫入暫存檔再改名覆蓋既有檔(目標全程存在, 無空窗; 目標被他行程短暫開啟時重試數次); before為測試用之鉤子(暫存檔已寫入、改名之前呼叫)
+//replaceAtomic, 內容先寫入暫存檔再以wsemi之fsRenameFileSafe改名覆蓋既有檔(目標全程存在, 無空窗; Windows上目標被他行程短暫開啟時重試至多5次, 第n次重試前等50*n毫秒); before為測試用之鉤子(暫存檔已寫入、改名之前呼叫)
+//  失敗(含目標為資料夾或連結)以固定訊息拋出(只帶錯誤碼, 不帶路徑與原生訊息; 原本拋原生錯誤)
 let replaceAtomic = (fp, content, before) => {
-    let tmp = `${fp}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+    let tmp = tmpOf(fp)
     fs.writeFileSync(tmp, content, 'utf8')
     try {
         if (typeof before === 'function') {
             before()
         }
-        for (let k = 0; ; k++) {
-            try {
-                fs.renameSync(tmp, fp)
-                return
-            }
-            catch (err) {
-                if (k >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
-                    throw err
-                }
-                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (k + 1))
-            }
+        let r = fsRenameFileSafe(tmp, fp, { overwrite: true, retries: 5 })
+        if (r.error !== undefined) {
+            let code = r.error instanceof Error && typeof r.error.code === 'string' ? r.error.code : 'unknown'
+            throw new Error(`invalid fdReport: must allow replacing the lock file ${LOCK_NAME} (${code})`)
         }
     }
     finally {
@@ -111,6 +100,7 @@ let busyError = (pid, why) => {
  *
  * 鎖檔內容{pid,token,...info,at}先寫入暫存檔再以fs.linkSync原子建立(已存在即EEXIST), 故鎖檔一出現即有完整內容
  * 已存在時: 內容之pid仍存在即拒(含本行程; PID被重用時亦拒, 訊息附處置); 鎖檔無法讀取、或內容無法讀出且修改時刻在LOCK_FRESH_MS內視為使用中而拒; 其餘視為殘留而接手
+ * 行程是否存在改用wsemi之isPidAlive判定: 僅探測得ESRCH(行程不存在)與無效pid(非1~2147483647之整數)視為不存在；EPERM與其他探測錯誤一律視為存在(保守，不把活著之持有者誤判為已死而搶鎖；原本只有EPERM視為存在，其餘探測錯誤皆視為不存在而接手)；暫存檔名由`<鎖檔>.<pid>.<12碼十六進位>.tmp`改為wsemi之genTmpFilePath所產`<鎖檔>.<pid>.<8碼英數>.tmp`(仍以.tmp結尾，用畢即刪)；改名覆蓋改用fsRenameFileSafe(目標為資料夾或連結時改為拒絕)，失敗以固定訊息`invalid fdReport: must allow replacing the lock file recompute.lock (<錯誤碼>)`拋出(原本拋原生錯誤，訊息含路徑)；使用方須配合: 無
  * 接手殘留鎖: 鎖檔全程存在(不先移走再放回, 免空窗使他行程建立另一把鎖而同時有兩個持有者): 先以保護檔(recompute.lock.takeover, 原子建立)使同時接手者只有一個進入, 其餘即拒; 持有保護檔者再讀鎖檔, 內容仍為所判定之殘留鎖才以暫存檔改名覆蓋為新鎖(原子), 不同(他行程已先接手)即拒; 保護檔於結束時(含例外)只釋放自己建立者; 當機於保護檔存在期間而遺留者使其後之接手被拒(偏安全), 訊息附處置
  *
  * @function

@@ -1,6 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import crypto from 'crypto'
 import get from 'lodash-es/get.js'
 import isEqual from 'lodash-es/isEqual.js'
 import isenum from 'wsemi/src/isenum.mjs'
@@ -8,6 +7,9 @@ import iseint from 'wsemi/src/iseint.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
 import cint from 'wsemi/src/cint.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
+import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import { getOffsets } from 'w-dwdata-binance/src/intervals.mjs'
 import { INTERVAL_SEC_DEFAULT, rawPlanOf } from '../cfg.mjs'
 import { ensureFolder } from './fsx.mjs'
@@ -168,6 +170,7 @@ let markerOf = (want) => {
 /**
  * 讀取工作根之口徑標記
  *
+ * 讀取失敗之短暫重試為同步等待(本模組之檢查與寫入皆為同步API，無法改用非同步之pmRetry，故不採用)；標記是否為物件改以wsemi之isPlainObj判定(JSON解析結果非陣列之物件)；寫入改名覆蓋改用fsRenameFileSafe(目標為資料夾或連結者拒絕，錯誤碼記unknown)，暫存檔名由`<標記>.<pid>.<12碼十六進位>.tmp`改為genTmpFilePath所產`<標記>.<pid>.<8碼英數>.tmp`(仍以.tmp結尾，用畢即刪)；使用方須配合: 無
  * 檔案不存在回傳null；存在而無法解析(非JSON或非物件)即throw `invalid cfg.root: must have a readable basis record in meta/basis.json; use a new work root`(不當成無標記)；讀取失敗(非ENOENT；EPERM、EBUSY、EACCES先短暫重試)即throw `invalid cfg.root: must allow reading meta/basis.json (<錯誤碼>)`(只帶錯誤碼，不外漏原生訊息與路徑)
  *
  * @function
@@ -202,7 +205,7 @@ let readBasis = (cfg) => {
     catch (err) {
         mk = null
     }
-    if (mk === null || typeof mk !== 'object' || Array.isArray(mk)) {
+    if (!isPlainObj(mk)) { //JSON解析結果: 只有物件(非陣列、非null、非基本型別)為有效標記
         throw new Error(`invalid cfg.root: must have a readable basis record in meta/basis.json; use a new work root`)
     }
     return mk
@@ -364,8 +367,8 @@ let sleepMs = (ms) => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
-//tmpOf, 同資料夾之暫存檔名
-let tmpOf = (fp) => `${fp}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+//tmpOf, 同資料夾之暫存檔路徑(wsemi之genTmpFilePath: <檔名>.<pid>.<8碼英數>.tmp; 前綴逾150位元組時由其截斷, 標記檔名遠短於此)
+let tmpOf = (fp) => genTmpFilePath('tmp', { prefix: `${path.basename(fp)}.`, fd: path.dirname(fp) })
 
 //codeOf, 錯誤碼(只取錯誤碼, 不外漏原生訊息與路徑)
 let codeOf = (err) => String((err && err.code) || 'unknown')
@@ -406,7 +409,7 @@ let createExcl = (fp, content) => {
     }
 }
 
-//replaceFile, 內容先寫入暫存檔再改名覆蓋(讀者不會讀到寫一半之內容; 目標被他行程短暫開啟時重試數次)
+//replaceFile, 內容先寫入暫存檔再以wsemi之fsRenameFileSafe改名覆蓋(讀者不會讀到寫一半之內容; Windows上目標被他行程短暫開啟時重試至多5次, 第n次重試前等50*n毫秒; 目標為資料夾或連結者拒絕, 錯誤碼記unknown)
 let replaceFile = (fp, content) => {
     let tmp = tmpOf(fp)
     try {
@@ -417,17 +420,10 @@ let replaceFile = (fp, content) => {
         throw new Error(`invalid cfg.root: must allow writing meta/basis.json (${codeOf(err)})`)
     }
     try {
-        for (let k = 0; ; k++) {
-            try {
-                fs.renameSync(tmp, fp)
-                return
-            }
-            catch (err) {
-                if (k >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
-                    throw new Error(`invalid cfg.root: must allow writing meta/basis.json (${codeOf(err)})`)
-                }
-                sleepMs(50 * (k + 1))
-            }
+        let r = fsRenameFileSafe(tmp, fp, { overwrite: true, retries: 5 })
+        if (r.error !== undefined) {
+            let err = r.error
+            throw new Error(`invalid cfg.root: must allow writing meta/basis.json (${codeOf(err)})`)
         }
     }
     finally {

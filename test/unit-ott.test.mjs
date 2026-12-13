@@ -177,7 +177,7 @@ describe('ott(時間函數: makeOtt即回測套件之buildOtt; 衍生運算以ep
     it('O3\' 站點判定: 外部K線之time與訓練期界線之帶時差、空白分隔、不存在之日期於入口即拒(不達時間函數)', () => {
         let row = { Open: 1, High: 1, Low: 1, Close: 1 }
         for (let t of ['2020-01-01T00:00:00Z', '2020-01-01T00:00:00+08:00', '2020-01-01 00:00:00', '2020-02-30T00:00:00']) {
-            assert.throws(() => normalizeExternal([{ time: t, ...row }], 'price'), /須為'YYYY-MM-DDTHH:mm:ss'/, t)
+            assert.throws(() => normalizeExternal([{ time: t, ...row }], 'price'), (e) => e.message === `invalid cfg.source.price[0].time: must be a time string 'YYYY-MM-DDTHH:mm:ss'` && !e.message.includes(t), t) //V19, K9/V20 不回顯輸入值
             assert.throws(() => normalizeCfg({ root: path.join(fdTmp, 'o3'), name: 'P', symbol: 'PUSDT', interval: '4hr', source: { price: [] }, train: { timeStart: '2019-01-01T00:00:00', timeEnd: t } }), /invalid cfg\.train\.timeEnd/, t)
         }
     })

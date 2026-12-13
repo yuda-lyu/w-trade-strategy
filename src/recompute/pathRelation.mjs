@@ -1,25 +1,31 @@
 import fs from 'fs'
 import path from 'path'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
+import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 
 
 //DEPS, 預設之檔案系統操作(測試可逐項替換以驗各判定法之分支)
+//  realpath: 回傳實體位置字串(含尚未存在之路徑), 取不到時拋錯或回傳null(canonOf皆視為取不到而throw)
 let DEPS = {
-    exists: (p) => fs.existsSync(p),
-    realpath: (p) => fs.realpathSync.native(p),
+    realpath: (p) => fsRealPath(p),
     stat: (p) => fs.statSync(p, { bigint: true }),
     platform: process.platform,
 }
 
 
 /**
- * 資料夾之正規路徑: 取最近之既存上層以fs.realpathSync.native解析(目錄連結、8.3短名、實際大小寫)再接其餘段, win32轉小寫(不分大小寫比較)
+ * 資料夾之正規路徑: 以wsemi之fsRealPath取實體位置(含尚未存在之路徑: 最近之既存上層之實際位置接其餘段；目錄連結、junction、8.3短名、實際大小寫皆解析；懸空連結依其目標續解)，win32轉小寫(不分大小寫比較)
  *
- * 實體路徑取不到(realpath拋錯)時throw, 不退回字串比較(無法確認兩夾之關係即不執行)
+ * 實體路徑取不到(realpath拋錯或回null)時throw, 不退回字串比較(無法確認兩夾之關係即不執行)
+ *
+ * 原本: 自行以existsSync逐層上溯至既存上層再fs.realpathSync.native解析；
+ * 不足: 懸空連結(連結存在而目標不存在)之existsSync為false，被當成不存在之名稱接回原處，寫入實際卻經連結落在其目標處而繞過同一夾與包含關係之判定；各層皆不存在(如不存在之磁碟機)時退回字串比較；
+ * 現在: 懸空連結依其目標續解；各層皆不存在、無權限或其他錯誤皆throw(錯誤碼unknown，不退回字串比較)；含NUL字元之路徑(不可能存在之名稱)照舊當作不存在之名稱接回最近之既存上層(解析前以U+FFFD代換NUL，同isWithin)；
+ * 使用方須配合: 傳入之資料夾須位於可取得實體位置之磁碟(一般路徑不受影響)。
  *
  * @function
  * @param {String} p 輸入資料夾路徑字串(相對路徑相對於process.cwd())
- * @param {Object} [deps={}] 輸入可替換之操作{exists,realpath,stat,platform}(只供測試注入)，預設{}
+ * @param {Object} [deps={}] 輸入可替換之操作{realpath,stat,platform}(只供測試注入)，預設{}
  * @returns {String} 回傳正規路徑字串
  * @example
  *
@@ -29,27 +35,18 @@ let DEPS = {
  */
 let canonOf = (p, deps = {}) => {
     let d = { ...DEPS, ...deps }
-    let cur = path.resolve(p)
-    let rest = []
-    while (!d.exists(cur)) {
-        let up = path.dirname(cur)
-        if (up === cur) {
-            break
-        }
-        rest.unshift(path.basename(cur))
-        cur = up
+    let real = null
+    let code = 'unknown'
+    try {
+        real = d.realpath(maskNul(path.resolve(p))) //NUL代換後再解析: fsRealPath對含NUL之路徑回null, 而原本之行為為當作不存在之名稱(見unit-pathGuard之NUL案)
     }
-    let real = cur
-    if (d.exists(cur)) {
-        try {
-            real = d.realpath(cur)
-        }
-        catch (err) {
-            throw new Error(`無法取得資料夾之實體路徑(${(err && err.code) || 'unknown'}), 無法確認與原策略庫之關係, 不執行重算`) //只帶錯誤碼(Node原生訊息含路徑)
-        }
+    catch (err) {
+        code = (err && err.code) || 'unknown'
     }
-    let full = path.join(real, ...rest)
-    return d.platform === 'win32' ? full.toLowerCase() : full
+    if (typeof real !== 'string' || real === '') {
+        throw new Error(`無法取得資料夾之實體路徑(${code}), 無法確認與原策略庫之關係, 不執行重算`) //只帶錯誤碼(Node原生訊息含路徑)
+    }
+    return d.platform === 'win32' ? real.toLowerCase() : real
 }
 
 
@@ -108,7 +105,7 @@ let maskNul = (p) => p.replaceAll('\u{0}', '\u{FFFD}')
 
 
 /**
- * 正規路徑child是否等於或位於parent之內(以路徑分隔為界): 嚴格位於內者依wsemi之isPathInside判定(名稱以..起首之子項仍在內; 含NUL字元之路徑照樣分段判定), 另含同一路徑
+ * 正規路徑child是否等於或位於parent之內(以路徑分隔為界): 依wsemi之isPathInside(includeSelf: true)判定(名稱以..起首之子項仍在內; 含NUL字元之路徑照樣分段判定; 同一路徑亦為true, win32不分大小寫、長路徑前綴\\?\視同一般寫法)
  *
  * @function
  * @param {String} child 輸入正規路徑字串
@@ -123,7 +120,7 @@ let maskNul = (p) => p.replaceAll('\u{0}', '\u{FFFD}')
  * // => true true
  *
  */
-let isWithin = (child, parent) => isPathInside(maskNul(parent), maskNul(child)) || path.relative(parent, child) === ''
+let isWithin = (child, parent) => isPathInside(maskNul(parent), maskNul(child), { includeSelf: true })
 
 
 /**

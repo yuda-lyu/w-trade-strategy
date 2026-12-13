@@ -27,7 +27,7 @@ describe('cfg', function() {
 
     it('interval為內建週期時換算秒數, 非內建須給intervalSec', function() {
         assert.strictEqual(normalizeCfg(base()).intervalSec, INTERVALS['4hr'])
-        assert.throws(() => normalizeCfg({ ...base(), interval: 'c2hr' }), /invalid interval\[c2hr\]/)
+        assert.throws(() => normalizeCfg({ ...base(), interval: 'c2hr' }), (e) => /^invalid cfg\.interval: must be one of .+ unless cfg\.intervalSec is given$/.test(e.message) && !e.message.includes('c2hr')) //K9/V20 不回顯輸入值
         assert.strictEqual(normalizeCfg({ ...base(), interval: 'c2hr', intervalSec: 7200 }).intervalSec, 7200)
         assert.strictEqual(intervalSec('1hr'), 3600)
     })
@@ -60,7 +60,7 @@ describe('cfg', function() {
         //null與undefined視為未給: 內建週期取內建秒數, 非內建週期仍須給
         assert.strictEqual(normalizeCfg({ ...base(), intervalSec: null }).intervalSec, 14400)
         assert.strictEqual(normalizeCfg({ ...base(), intervalSec: undefined }).intervalSec, 14400)
-        assert.throws(() => normalizeCfg({ ...base(), interval: 'c2hr', intervalSec: null }), /invalid interval\[c2hr\]/)
+        assert.throws(() => normalizeCfg({ ...base(), interval: 'c2hr', intervalSec: null }), /^Error: invalid cfg\.interval: must be one of .+ unless cfg\.intervalSec is given$/)
     })
 
     it('cfg.intervalSec給了而無效即throw(V19格式、V20不含輸入值), 內建週期與非內建週期皆同', function() {
@@ -81,7 +81,7 @@ describe('cfg', function() {
             let c = normalizeCfg({ ...base(), interval: iv, intervalSec: 7200 })
             assert.strictEqual(c.intervalSec, 7200, iv)
             assert.strictEqual(rawKeyOf(c), iv, iv)
-            assert.throws(() => normalizeCfg({ ...base(), interval: iv }), /非內建週期/, iv)
+            assert.throws(() => normalizeCfg({ ...base(), interval: iv }), /^Error: invalid cfg\.interval: must be one of .+ unless cfg\.intervalSec is given$/, iv)
         }
     })
 
@@ -105,7 +105,7 @@ describe('cfg', function() {
         assert.strictEqual(intervalSec('4hr', '14400'), 14400)
         assert.throws(() => intervalSec('c2hr', '7200x'), /^Error: invalid cfg\.intervalSec: must be a positive integer multiple of 60 up to 31536000$/)
         assert.throws(() => intervalSec('1hr', 61), /^Error: invalid cfg\.intervalSec: must be a positive integer multiple of 60 up to 31536000$/)
-        assert.throws(() => intervalSec('c2hr'), /invalid interval\[c2hr\]/)
+        assert.throws(() => intervalSec('c2hr'), /^Error: invalid cfg\.interval: must be one of .+ unless cfg\.intervalSec is given$/)
     })
 
     it('cfg.timeBasis: open/span(依w-trade-backtest之parseBarTime檢核), 有給才出現於回傳; 未給(含null)時回傳之鍵與既有相同; 無效即throw(不含輸入值)', function() {
@@ -165,7 +165,7 @@ describe('cfg', function() {
 
     it('train檢核: 格式、先後、timeEndByMode', function() {
         assert.throws(() => normalizeCfg({ ...base(), train: { timeStart: '2022-07-01', timeEnd: '2025-10-06T00:00:00' } }), /train.timeStart/)
-        assert.throws(() => normalizeCfg({ ...base(), train: { timeStart: '2025-10-06T00:00:00', timeEnd: '2022-07-01T00:00:00' } }), /須早於/)
+        assert.throws(() => normalizeCfg({ ...base(), train: { timeStart: '2025-10-06T00:00:00', timeEnd: '2022-07-01T00:00:00' } }), /^Error: invalid cfg\.train\.timeStart: must be earlier than cfg\.train\.timeEnd$/)
         assert.throws(() => normalizeCfg({ ...base(), train: { timeStart: '2022-07-01T00:00:00', timeEnd: '2025-10-06T00:00:00', timeEndByMode: { long: 'x' } } }), /timeEndByMode.long/)
         let c = normalizeCfg({ ...base(), train: { timeStart: '2022-07-01T00:00:00', timeEnd: '2025-10-06T00:00:00', timeEndByMode: { long: '2025-04-08T00:00:00' } } })
         assert.deepStrictEqual(c.train, { timeStart: '2022-07-01T00:00:00', timeEnd: '2025-10-06T00:00:00', timeEndByMode: { long: '2025-04-08T00:00:00' } })

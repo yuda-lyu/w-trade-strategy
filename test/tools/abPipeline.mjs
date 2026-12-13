@@ -1,11 +1,14 @@
 //前後對拍工具(未給新選項之4hr, 各階段之行為、回傳、事件與策略檔須逐位不變; 不帶.test.中綴, 不會被mocha抓取)
 //  用法:
-//    node test/tools/abPipeline.mjs <src資料夾> <標籤> [--small] [--tz <時區>] [--raw] [--only 情境,情境]   以固定亂數種子跑整條管線(多組settings與合成數據), 結果寫入 test/_tmp/abPipeline/<標籤>/
+//    node test/tools/abPipeline.mjs <src資料夾> <標籤> [--small] [--tz <時區>] [--raw|--ext] [--only 情境,情境]   以固定亂數種子跑整條管線(多組settings與合成數據), 結果寫入 test/_tmp/abPipeline/<標籤>/
 //    node test/tools/abPipeline.mjs --diff <標籤A> <標籤B>          比較兩次結果, 列出不同之項目(全同則離開碼0)
-//  情境之族(二擇一):
+//  情境之族(三擇一):
 //    預設(外部數據): 6組settings × 2組合成數據之4hr整條管線; --tz指定cfg.timeZone(預設UTC; 如Asia/Taipei)
 //    --raw(幣安來源): 本機假交易所(test/tools/fakeExchange.mjs)只回固定時間以前之根; 既有六鍵(1m、5m、15m、30m、1hr、4hr)各一情境: fetchBinance(raw資料夾之全部csv、回傳)與buildOhlc(K線序列); 其中4hr另跑整條管線之其餘階段並雜湊整個輸出樹,
 //      1m～1hr只雜湊raw與ohlc資料夾(其後各階段之輸出樹依設計有新增之標記檔與欄, 不屬4hr之逐位不變範圍); --tz指定cfg.timeZone(預設UTC)
+//    --ext(選項有效值之補充): 預設族與--raw未涵蓋之有效輸入路徑, 各情境雜湊其整個輸出樹(含重算之fdOut與fdReport; journal之來源檔修改時刻遮蔽):
+//      ext_assmExp(普測useAssm+usePlateau並明給13鍵之assm)、ext_assmDef(同上未給assm)、ext_assmStrict(較嚴之assm, 使gate有淘汰)、ext_1day(interval 1day、不給指數)、ext_span(timeBasis span)、
+//      ext_recompute(求解後策略庫之重算: verify、dry、write與鎖檔, 目標口徑含基礎單位)
 //  做法: 載入src前凍結Date(wsemi之random以載入時刻為種子), 載入後還原; Math.random以固定種子替換; 去重之普測以1個worker跑(其結果依完成次序);
 //    各階段(buildOhlc、buildParams、buildCache、sweepSingle、sweepPairs、solve加速核心與完整版)之回傳、事件、status, 及整個工作根之輸出樹(全部檔名之清單與每檔之內容; json經遮蔽時間欄與工作路徑, 其餘檔遮蔽工作路徑)逐項記雜湊;
 //    先對同一份src連跑兩次(標籤不同)證明本工具可重現, 再與基準版之src(如git archive解出之舊碼, 相依經上層node_modules解析)比較
@@ -14,6 +17,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { spawnSync } from 'child_process'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { maskRawTimes } from './abMask.mjs'
 
@@ -78,6 +82,10 @@ if (args[0] === '--diff') {
 let [srcDirIn, tag] = args
 let small = args.includes('--small')
 let useRaw = args.includes('--raw')
+let useExt = args.includes('--ext')
+if (useRaw && useExt) {
+    throw new Error('--raw與--ext擇一')
+}
 let tz = args.includes('--tz') ? args[args.indexOf('--tz') + 1] : 'UTC'
 let only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null //只跑指定情境(名稱如default_s100、raw_4hr)
 let srcDir = path.resolve(srcDirIn)
@@ -122,7 +130,8 @@ let { genArrPrice, genArrIndex } = await imp(path.resolve(FD_TEST, 'tools', 'syn
 let { createFakeExchange } = await imp(path.resolve(FD_TEST, 'tools', 'fakeExchange.mjs'))
 globalThis.Date = RealDate
 
-let MASK_KEYS = new Set(['elapsedMs', 'timeSolved', 'timeTest', 'msPerFile', 'at'])
+//outHash: 策略庫重算(write)之journal記錄之輸出檔位元組之雜湊; 輸出檔內含worker執行緒以真實時鐘寫入之時刻欄(timeTest等, 不受本檔之假時鐘約束), 同一份src連跑兩次亦不同; 輸出檔本身已列入輸出樹(時刻欄遮蔽後逐檔比對), 故遮此雜湊不減弱比對
+let MASK_KEYS = new Set(['elapsedMs', 'timeSolved', 'timeTest', 'msPerFile', 'at', 'srcMtimeMs', 'outHash'])
 let mask = (v) => {
     let text = JSON.stringify(v, (k, x) => (MASK_KEYS.has(k) ? '<t>' : x), 2)
     if (text === undefined) {
@@ -139,8 +148,10 @@ let SETTINGS = {
     uIni5000: { uIni: 5000 },
     uTrade3: { uIni: 5000, uTrade: 3 },
     rFee: { rFee: 0.001 },
-    uIniStr: { uIni: '2000' }, //未給unit時normalizeCfg不轉型(settings原樣, 本庫cfg層語意; 其後之轉型與否由各階段所用之套件決定)
     unitNull: { unit: null },
+    //uIniStr須置於末: 未給unit時normalizeCfg不轉型(settings原樣, 本庫cfg層語意; 其後之轉型與否由各階段所用之套件決定), 改動eqYrOf(數字字串)後其策略數與舊碼不同,
+    //而求解所用之wsemi亂數(_random.mjs, 模組層級之種子亂數)於同一行程內跨情境延續, 排在其前之情境會因此承接不同之亂數狀態而連帶不同(與受測之改動無關)
+    uIniStr: { uIni: '2000' },
 }
 let STARTS = { s100: 100, s2000: 2000 }
 
@@ -155,23 +166,39 @@ let rawHours = {} //--raw各情境起迄之牆鐘小時(寫入meta.json, 供--di
 let nextSeed = 20261118
 
 //runChain, 4hr整條管線(buildParams起)之各階段; light為true時略去sweepPairs(假交易所之價格無趨勢, 單因子普測可能無策略可供雙因子)
-let runChain = async (pl, put, light = false) => {
-    put('buildParams', await pl.buildParams({ only: ['price_ohlc_close', 'price_ohlc_rsi', 'price_ohlc_macd', 'index_ohlc_close'] }))
+//  o(--ext用; 預設空物件即與既有族相同): only為buildParams之因子鍵, sweep與pairs為併入普測選項之物件
+let runChain = async (pl, put, light = false, o = {}) => {
+    put('buildParams', await pl.buildParams({ only: o.only || ['price_ohlc_close', 'price_ohlc_rsi', 'price_ohlc_macd', 'index_ohlc_close'] }))
     put('buildCache', await pl.buildCache())
-    put('sweepSingle', await pl.sweepSingle({ numTradeFinMin: 3, limit: 8, takeLimit: 1 }))
+    put('sweepSingle', await pl.sweepSingle({ numTradeFinMin: 3, limit: 8, takeLimit: 1, ...(o.sweep || {}) }))
+    //attempt, 階段拋錯時記其(遮蔽路徑後之)訊息而不中斷, 使新舊版於同一輸入之成敗與訊息亦入比對(舊版成功而新版拋錯、或反之, 皆列為不同之項目)
+    let attempt = async (label, fn) => {
+        try {
+            await fn()
+        }
+        catch (err) {
+            put(`${label}_error`, String(err && err.message))
+        }
+    }
     if (!light) {
-        put('sweepPairs', await pl.sweepPairs({ numTradeFinMin: 3, eqYrMin: -1e9, limit: 6, takeLimit: 1 }))
+        await attempt('sweepPairs', async () => {
+            put('sweepPairs', await pl.sweepPairs({ numTradeFinMin: 3, eqYrMin: -1e9, limit: 6, takeLimit: 1, ...(o.pairs || {}) }))
+        })
     }
     let rounds = []
     let cands = []
-    let stFast = await pl.solve({ ...quick, mode: 'long', maxRounds: 3, onRound: (ev) => rounds.push(ev), onCandidate: (ev) => cands.push(ev) })
-    put('solveFast', stFast)
-    put('solveFastRounds', rounds)
-    put('solveFastCands', cands)
+    await attempt('solveFast', async () => {
+        let stFast = await pl.solve({ ...quick, mode: 'long', maxRounds: 3, onRound: (ev) => rounds.push(ev), onCandidate: (ev) => cands.push(ev) })
+        put('solveFast', stFast)
+        put('solveFastRounds', rounds)
+        put('solveFastCands', cands)
+    })
     let rounds2 = []
-    let stFull = await pl.solve({ ...quick, mode: 'short', engine: 'full', maxRounds: 1, onRound: (ev) => rounds2.push(ev) })
-    put('solveFull', stFull)
-    put('solveFullRounds', rounds2)
+    await attempt('solveFull', async () => {
+        let stFull = await pl.solve({ ...quick, mode: 'short', engine: 'full', maxRounds: 1, onRound: (ev) => rounds2.push(ev) })
+        put('solveFull', stFull)
+        put('solveFullRounds', rounds2)
+    })
     put('status', pl.status())
 }
 
@@ -206,8 +233,21 @@ let dumpTree = (fdRoot, put, keep = () => true) => {
                 v = raw
             }
         }
+        else if (r.endsWith('.jsonl')) { //逐行json(重算之journal): 逐行解析以遮蔽時間欄, 解析不了之行原樣
+            let rows = raw.split('\n').map((ln) => {
+                try {
+                    return JSON.parse(ln)
+                }
+                catch (err) {
+                    return ln
+                }
+            })
+            //各列之附加次序為worker執行緒完成之先後(不具決定性, 與受測之改動無關): 含fn之列依fn排序(同fn者保持原次序), header與解析不了之行原位置前
+            let isRow = (x) => x !== null && typeof x === 'object' && typeof x.fn === 'string'
+            v = [...rows.filter((x) => !isRow(x)), ...rows.filter(isRow).sort((a, b) => (a.fn < b.fn ? -1 : (a.fn > b.fn ? 1 : 0)))]
+        }
         put(`tree_${r.split('/').join('~')}`, v)
-        if (/^(strategiesP1|strategiesP2|strategies)\//.test(r)) {
+        if (/^((root|out)\/)?(strategiesP1|strategiesP2|strategies)\//.test(r) || /^out\/.+\.json$/.test(r)) {
             nFiles++
         }
     }
@@ -227,7 +267,84 @@ let newPut = (name) => {
     return { items, put }
 }
 
-if (!useRaw) {
+//--ext之情境: 預設族與--raw未涵蓋之有效輸入路徑(選項之檢測改動不得改變有效輸入之輸出)
+//  EXT_ASSM為明給之assm(13鍵皆有效值; 窗長與區塊依合成數據之根數縮小使gate有鑑別力), EXT_ASSM_STRICT較嚴使gate有淘汰; EXT_UNIT為重算之目標基礎單位
+let EXT_ASSM = { rollWindowBars: 60, rollStepBars: 20, minRollResolved: 2, minRollEdges: 1, icirMin: 0, posMin: 0.5, nBlocks: 4, minBlockResolved: 1, blockPosMin: 0.5, sparseMinN: 3, sparsePMax: 0.5, sparseMinBlocks: 1, plateauMin: 0.5 }
+let EXT_ASSM_STRICT = { ...EXT_ASSM, minRollResolved: 4, icirMin: 0.4, posMin: 0.8, blockPosMin: 0.8, plateauMin: 0.9 }
+let EXT_UNIT = { rule: { stepSize: 0.1, minQty: 0.1, minNotional: 5, asOf: '2026-01-01T00:00:00', source: 'exchangeInfo' }, buffer: 0.1, units: 1 }
+let EXT_ONLY3 = ['price_ohlc_close', 'price_ohlc_rsi', 'price_ohlc_macd']
+let EXT_CASES = {
+    ext_assmExp: { sweep: { useAssm: true, usePlateau: true, assm: EXT_ASSM }, pairs: { useAssm: true, assm: EXT_ASSM } },
+    ext_assmDef: { sweep: { useAssm: true, usePlateau: true }, pairs: { useAssm: true } },
+    ext_assmStrict: { sweep: { useAssm: true, usePlateau: true, assm: EXT_ASSM_STRICT }, pairs: { useAssm: true, assm: EXT_ASSM_STRICT } },
+    ext_1day: { interval: '1day', stepMs: 86400000, noIndex: true, only: EXT_ONLY3 },
+    ext_span: { cfg: { timeBasis: 'span' } },
+    ext_recompute: { recompute: true },
+}
+
+//runRecompute, 求解後之策略庫重算: verify、dry、write(接手殘留鎖)、再寫(續跑)、驗證輸出、使用中之鎖(訊息之pid遮蔽)
+let runRecompute = async (pl, put, fd) => {
+    put('buildParams', await pl.buildParams({ only: EXT_ONLY3 }))
+    put('solveLong', await pl.solve({ ...quick, mode: 'long', maxRounds: 2 }))
+    put('solveShort', await pl.solve({ ...quick, mode: 'short', maxRounds: 2 }))
+    put('rcVerify', await pl.recomputeStrategies({ mode: 'verify', takeLimit: 2, fdReport: path.resolve(fd, 'rep-verify') }))
+    let plU = createPipeline({ ...pl.cfg, settings: { ...pl.cfg.settings, uIni: 10000, unit: EXT_UNIT } })
+    put('rcDry', await plU.recomputeStrategies({ mode: 'dry', takeLimit: 2, fdReport: path.resolve(fd, 'rep-dry') }))
+    let fdOut = path.resolve(fd, 'out')
+    let fdRep = path.resolve(fd, 'rep-write')
+    fs.mkdirSync(fdRep, { recursive: true })
+    let dead = spawnSync(process.execPath, ['-e', '0'], { windowsHide: true }) //已結束之子行程之pid(殘留鎖之持有者)
+    fs.writeFileSync(path.resolve(fdRep, 'recompute.lock'), JSON.stringify({ pid: dead.pid, token: 'stale', at: '2000-01-01T00:00:00.000Z' }), 'utf8')
+    put('rcWrite', await plU.recomputeStrategies({ mode: 'write', takeLimit: 2, fdOut, fdReport: fdRep }))
+    put('rcWriteAgain', await plU.recomputeStrategies({ mode: 'write', takeLimit: 2, fdOut, fdReport: fdRep }))
+    put('rcVerifyOut', await plU.recomputeStrategies({ mode: 'verify', takeLimit: 2, fdIn: fdOut, fdReport: path.resolve(fd, 'rep-vout') }))
+    let fdBusy = path.resolve(fd, 'rep-busy')
+    fs.mkdirSync(fdBusy, { recursive: true })
+    let fpBusy = path.resolve(fdBusy, 'recompute.lock')
+    fs.writeFileSync(fpBusy, JSON.stringify({ pid: process.pid, token: 'live' }), 'utf8')
+    let msg = ''
+    try {
+        await plU.recomputeStrategies({ mode: 'verify', takeLimit: 2, fdReport: fdBusy })
+    }
+    catch (err) {
+        msg = String(err && err.message)
+    }
+    fs.rmSync(fpBusy, { force: true }) //內容含本行程pid, 不入輸出樹
+    put('rcBusy', msg.split(String(process.pid)).join('<pid>'))
+}
+
+if (useExt) {
+    for (let [name, c] of Object.entries(EXT_CASES)) {
+        if (only && !only.includes(name)) {
+            nextSeed++
+            continue
+        }
+        let fd = path.resolve(work, 'run', name)
+        fs.mkdirSync(fd, { recursive: true })
+        rng = mulberry32(nextSeed)
+        let { items, put } = newPut(name)
+        let stepMs = c.stepMs || 4 * 3600 * 1000
+        let arrP = genArrPrice(n, { start: 100, stepMs })
+        let arrI = genArrIndex(n, { stepMs })
+        let cfgIn = { root: path.resolve(fd, 'root'), name: 'TST', symbol: 'TSTUSDT', interval: c.interval || '4hr', timeZone: tz, timeBegin: arrP[0].time, source: c.noIndex ? { price: arrP } : { price: arrP, index: arrI }, train: { timeStart: arrP[0].time, timeEnd: arrP[n - 1].time }, ...(c.cfg || {}) }
+        put('normalizeCfg', normalizeCfg(cfgIn))
+        let pl = createPipeline(cfgIn)
+        put('cfg', pl.cfg)
+        put('buildOhlc', await pl.buildOhlc())
+        if (c.recompute) {
+            await runRecompute(pl, put, fd)
+        }
+        else {
+            await runChain(pl, put, false, c)
+        }
+        let r = dumpTree(fd, put)
+        result[name] = { nFiles: r.nFiles, nTree: r.nTree, items }
+        fs.rmSync(fd, { recursive: true, force: true })
+        console.log(name, 'files', r.nFiles, 'tree', r.nTree, 'items', Object.keys(items).length)
+        nextSeed++
+    }
+}
+else if (!useRaw) {
     for (let [sn, st] of Object.entries(SETTINGS)) {
         for (let [dn, start] of Object.entries(STARTS)) {
             let name = `${sn}_${dn}`

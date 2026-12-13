@@ -7,7 +7,7 @@ import dataProvide from 'w-data-tdprovide/src/WDataTdprovide.mjs'
 import genStrategyFileName from 'w-trade-solve/src/genStrategyFileName.mjs'
 import parfor from '../util/parfor.mjs'
 import pathOptOf from '../util/chkPath.mjs'
-import { sweepCfgOf } from './common.mjs'
+import { sweepCfgOf, sweepNumOptsOf } from './common.mjs'
 import { ensureFolder, cleanFolder, listJsonKeys, writeJson } from '../util/fsx.mjs'
 import { checkBasis, commitBasis } from '../util/basis.mjs'
 
@@ -22,9 +22,9 @@ import { checkBasis, commitBasis } from '../util/basis.mjs'
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
  * @param {Object} [opt={}] 輸入設定物件，預設{}，另接受sweepCfgOf之tpsls/thsLong/thsShort/assm/fpCache
  * @param {String} [opt.fdTar] 輸入輸出資料夾，預設cfg.fds.strategiesP1(給了而非字串或含NUL字元即throw)；清空或寫入失敗即throw固定訊息(見src/util/fsx.mjs)
- * @param {Number} [opt.numTradeFinMin=50] 輸入納入比較之已平倉筆數門檻(須大於此值)
- * @param {Integer} [opt.limit=0] 輸入只取前limit個因子(快速測試用)，0為全量
- * @param {Integer} [opt.takeLimit] 輸入同時worker數，預設os.availableParallelism()-1
+ * @param {Number} [opt.numTradeFinMin=50] 輸入納入比較之已平倉筆數門檻(須大於此值)，須為有限數值(數字字串轉為數值)，無效取預設(原本不檢測，字串、NaN、Infinity原樣參與比較；使用方須配合: 傳入有限數值)
+ * @param {Integer} [opt.limit=0] 輸入只取前limit個因子(快速測試用)，0為全量，須為非負整數(數字字串轉為數值)，無效取0即全量(原本不檢測，true、小數、字串原樣進入slice；使用方須配合: 傳入非負整數)
+ * @param {Integer} [opt.takeLimit] 輸入同時worker數，預設os.availableParallelism()-1，須為正整數(數字字串轉為數值)，無效取預設
  * @param {Boolean} [opt.useAssm=false] 輸入是否啟用訓練期穩定度gate
  * @param {Boolean} [opt.usePlateau=false] 輸入是否啟用th鄰域平台檢查
  * @param {Boolean} [opt.cleanFdOut=true] 輸入開跑前是否清空輸出資料夾
@@ -44,9 +44,8 @@ let sweepSingle = async (cfg, opt = {}) => {
     let vTar = pathOptOf(get(opt, 'fdTar'), 'opt.fdTar')
     let fdTar = vTar !== null ? path.resolve(vTar) : cfg.fds.strategiesP1
     let nameTar = vTar !== null ? 'opt.fdTar' : 'cfg.fds.strategiesP1'
-    let numTradeFinMin = get(opt, 'numTradeFinMin', 50)
-    let limit = get(opt, 'limit', 0)
-    let takeLimit = get(opt, 'takeLimit', undefined)
+    //數值選項逐鍵檢測(K3: 無效視為未給, 取預設; 數字字串轉為數值, 檢測之值即使用之值)
+    let { numTradeFinMin, limit, takeLimit } = sweepNumOptsOf(opt, 'sweepSingle')
     let useAssm = get(opt, 'useAssm', false) === true
     let usePlateau = get(opt, 'usePlateau', false) === true
     let cleanFdOut = get(opt, 'cleanFdOut', true) !== false

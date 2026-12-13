@@ -261,6 +261,16 @@ describe('solve之種子(opt.seed、runRound之opt.random)', function() {
             assert.strictEqual(w2.nAtFilter, 1)
         })
 
+        it('TS-44 oml接線: runRound把opt.oml之鍵(Ng等)攤平交給最佳化, 同一產生函數下Ng小者取值次數較少(oml未傳遞時兩者同為預設而次數相同)', async function() {
+            this.timeout(180000)
+            let prep1 = await prepareSolve(pl.cfg, { fdStrategies: fdOf('rr4'), comps: '1,1,0', funFilterKeysNorm: hook })
+            let nOf = async (Ng) => (await roundWith(prep1, [], { mode: 'long', oml: { ...quick.oml, Ng } })).nTotal
+            let nSmall = await nOf(2)
+            let nLarge = await nOf(15)
+            assert.ok(nSmall > 0, `前提: 最佳化有取值 ${nSmall}`)
+            assert.ok(nSmall < nLarge, `Ng 2 取值 ${nSmall} 次須少於 Ng 15 取值 ${nLarge} 次`)
+        })
+
     })
 
     it('判準自檢: maskTimes只換時刻欄之值(只差時刻者相同, 差一個數字者不同)', function() {

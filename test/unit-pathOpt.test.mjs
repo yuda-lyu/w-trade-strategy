@@ -123,9 +123,9 @@ describe('路徑輸入之入口檢測(TS-35)', function() {
 
     it('R01 cfg.root未給或空字串之訊息同既有; recompute(write)之fdOut未給或非字串之訊息同既有', async function() {
         let base = cfgOf(fdTmp, 60).cfg
-        assert.throws(() => normalizeCfg({ ...base, root: undefined }), (e) => e.message === 'invalid cfg.root[]')
-        assert.throws(() => normalizeCfg({ ...base, root: null }), (e) => e.message === 'invalid cfg.root[null]')
-        assert.throws(() => normalizeCfg({ ...base, root: '' }), (e) => e.message === 'invalid cfg.root[]')
+        assert.throws(() => normalizeCfg({ ...base, root: undefined }), (e) => e.message === 'invalid cfg.root: must be a folder path string')
+        assert.throws(() => normalizeCfg({ ...base, root: null }), (e) => e.message === 'invalid cfg.root: must be a folder path string')
+        assert.throws(() => normalizeCfg({ ...base, root: '' }), (e) => e.message === 'invalid cfg.root: must be a folder path string')
         for (let v of [undefined, null, '', 5, {}]) {
             await rejectsExact(() => recomputeStrategies(c, { mode: 'write', unit, uIni: 10000, fdOut: v }), 'invalid opt.fdOut: must be a folder path string when mode is write (another folder; in-place write is not provided)')
         }

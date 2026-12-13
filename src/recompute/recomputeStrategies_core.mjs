@@ -4,6 +4,7 @@ import get from 'lodash-es/get.js'
 import isEqual from 'lodash-es/isEqual.js'
 import map from 'lodash-es/map.js'
 import isobj from 'wsemi/src/isobj.mjs'
+import isarr from 'wsemi/src/isarr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
@@ -77,7 +78,7 @@ let optFnOf = (data) => ({ levelNumTradeBounds: get(data, 'solve.levelNumTradeBo
  *
  */
 let checkInvariant = (data, settingsNew, summaryNew) => {
-    let keys = Array.isArray(data.keys) ? data.keys : map(data.conds, 'key')
+    let keys = isarr(data.keys) ? data.keys : map(data.conds, 'key') //data為策略檔JSON, 其keys只可能為真陣列, 以wsemi之isarr判定
     let bad = INVARIANT_KEYS.filter((k) => JSON.stringify(get(summaryNew, k)) !== JSON.stringify(get(data, `summary.${k}`)))
     let optFn = optFnOf(data)
     let fnNew = genStrategyFileName(data.name, data.interval, data.mode, keys, settingsNew, summaryNew, optFn)
@@ -167,7 +168,7 @@ let createCore = (init, deps = {}) => {
             let th = get(data, 'solve.thREquivalentCumuProfitOrLossFinalNormYear', null)
 
             //nm, 檔名與檔內交易次數級距不一致之舊檔(只列, 不擋; 輸出沿用原檔名)
-            let keys = Array.isArray(data.keys) ? data.keys : map(data.conds, 'key')
+            let keys = isarr(data.keys) ? data.keys : map(data.conds, 'key')
             let nm = genStrategyFileName(data.name, data.interval, data.mode, keys, data.settings, data.summary, optFnOf(data)) !== fn ? { nameMismatch: true } : {}
 
             //忠實重放: 以檔內settings重跑, 摘要須與檔內逐欄相同
