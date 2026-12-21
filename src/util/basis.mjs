@@ -8,6 +8,7 @@ import cdbl from 'wsemi/src/cdbl.mjs'
 import cint from 'wsemi/src/cint.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import delay from 'wsemi/src/delay.mjs'
 import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import { getOffsets } from 'w-dwdata-binance/src/intervals.mjs'
@@ -362,10 +363,8 @@ let basisPendingOf = (cfg, optSolve) => {
 }
 
 
-//sleepMs, 同步等待(臨界區之互斥檔被占用時短暫重試)
-let sleepMs = (ms) => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
+//sleepMs, 同步等待(wsemi delay之同步模式; 臨界區之互斥檔被占用時短暫重試)
+let sleepMs = (ms) => delay(ms, { useSync: true })
 
 //tmpOf, 同資料夾之暫存檔路徑(wsemi之genTmpFilePath: <檔名>.<pid>.<8碼英數>.tmp; 前綴逾150位元組時由其截斷, 標記檔名遠短於此)
 let tmpOf = (fp) => genTmpFilePath('tmp', { prefix: `${path.basename(fp)}.`, fd: path.dirname(fp) })

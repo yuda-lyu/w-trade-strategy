@@ -1,6 +1,6 @@
 {
   "name": "w-trade-strategy",
-  "version": "1.0.84",
+  "version": "1.0.85",
   "description": "量化交易策略庫之建置管線,自抓數據至最佳化求策略",
   "main": "dist/w-trade-strategy.umd.js",
   "dependencies": {
@@ -10,7 +10,7 @@
     "w-dwdata-binance": "^1.0.105",
     "w-trade-backtest": "^1.1.87",
     "w-trade-solve": "^2.0.93",
-    "wsemi": "^1.9.120"
+    "wsemi": "^1.9.121"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.41"

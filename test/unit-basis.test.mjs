@@ -600,8 +600,10 @@ describe('basis(工作根之口徑標記)', function() {
                 }
                 return rf(p, ...a)
             }
+            let t0 = Date.now()
             assert.deepStrictEqual(readBasis(c), mkDay())
             assert.strictEqual(n, 3)
+            assert.ok(Date.now() - t0 >= 28, '兩次重試前皆須真的同步等待(10、20毫秒), 不得未等即耗盡重試次數')
             //暫時性之錯誤持續: 重試有限次(6次)後以固定訊息拋
             let m = 0
             fs.readFileSync = (p, ...a) => {
