@@ -1,6 +1,8 @@
 //內建參數(因子)目錄: 由使用端既有管線之 34 個參數定義抽提(另增方向改變法 price_ohlc_dirchange 與價格側之 price_ohlc_momz、price_ohlc_volx、price_ohlc_down、price_ohlc_flow, 共 39 個), 去除幣種專屬之 nm(avg/std, 改由 buildParams 依指定期間自算並凍結於 meta)
 //  各定義: { id, cointpe('price'|'index'), keyKind('ohlc'|'vbs'), fields(計算實際存取之 K 線欄位; 數據缺任一欄即整個定義跳過), keysIn(取值類之來源欄位; 空陣列代表 'none'),
-//           funAddKeysIn(逐筆擴增欄位之函數, 僅 vbs 用), methods: [{ method, optMethod(index 側之偏移參數, 為校正起點; null=無), deals: [{ keyIn?, keyOut }] }] }
+//           funAddKeysIn(逐筆擴增欄位之函數, 僅 vbs 用), methods: [{ method, optMethod(index 側之偏移參數, 為校正起點; null=無), deals: [{ keyIn?, keyOut, legacy? }] }] }
+//  deals 之 legacy 為 true 者為停用之輸出: 新建之工作根不計算; 工作根之 meta/params.json 已凍結其 nm 者照常計算(既有策略仍引用之序列不致停在舊時刻), 見 buildParams
+//  volumnDiff 與 vdr 有正有負且常近 0: 以當根值為分母(maNorm、emaNorm、vecNorm)者近 0 時放大至任意倍, 且整列變號而輸出不變, 故停用, 改以同一段期數之平均絕對值為分母(maNormAbs、emaNormAbs、vecNormAbs)
 //  key 命名由 w-data-trade dataConvert 決定: `${cointpe}_${keyKind}_${keyIn||'none'}_${keyOut}_${method}_${period}`
 //  index 側之 optMethod 預設值為 ETH 之率定值; buildParams 預設會以 w-data-trade dataCalibrate 對新幣種重新校正(以 price 側同名 keyOut 為參考), 結果凍結於 meta
 //  各 calc 之週期表之值為根數(根數為本; w-data-trade >= 1.0.50), 標籤以每根 4hr 寫定(1day = 6 根 …); buildParams 於每次呼叫併入 intervalSec(= cfg.intervalSec, 每根 K 線之秒數), 其他 interval 之根數不變、期別標籤 = 根數 × 每根秒數(1hr 之 6 根為 6hr; 見 README §4 K 線週期)
@@ -37,7 +39,7 @@ let funAddKeysInVbs = (v) => {
 
 
 /**
- * 內建參數(因子)定義目錄(39個定義、170個輸出；price 25、index 14)，各定義格式見檔頭
+ * 內建參數(因子)定義目錄(39個定義、170個輸出〔另有停用之輸出6個，見檔頭之legacy〕；price 25、index 14)，各定義格式見檔頭
  *
  * @type {Array}
  */
@@ -779,10 +781,10 @@ let CATALOG = [
                     { keyIn: 'volumn', keyOut: 'param' },
                     { keyIn: 'volumnBuy', keyOut: 'param' },
                     { keyIn: 'volumnSell', keyOut: 'param' },
-                    { keyIn: 'volumnDiff', keyOut: 'param' },
+                    { keyIn: 'volumnDiff', keyOut: 'param', legacy: true },
                     { keyIn: 'vbr', keyOut: 'param' },
                     { keyIn: 'vsr', keyOut: 'param' },
-                    { keyIn: 'vdr', keyOut: 'param' },
+                    { keyIn: 'vdr', keyOut: 'param', legacy: true },
                 ],
             },
             {
@@ -792,10 +794,10 @@ let CATALOG = [
                     { keyIn: 'volumn', keyOut: 'param' },
                     { keyIn: 'volumnBuy', keyOut: 'param' },
                     { keyIn: 'volumnSell', keyOut: 'param' },
-                    { keyIn: 'volumnDiff', keyOut: 'param' },
+                    { keyIn: 'volumnDiff', keyOut: 'param', legacy: true },
                     { keyIn: 'vbr', keyOut: 'param' },
                     { keyIn: 'vsr', keyOut: 'param' },
-                    { keyIn: 'vdr', keyOut: 'param' },
+                    { keyIn: 'vdr', keyOut: 'param', legacy: true },
                 ],
             },
             {
@@ -805,9 +807,33 @@ let CATALOG = [
                     { keyIn: 'volumn', keyOut: 'param' },
                     { keyIn: 'volumnBuy', keyOut: 'param' },
                     { keyIn: 'volumnSell', keyOut: 'param' },
-                    { keyIn: 'volumnDiff', keyOut: 'param' },
+                    { keyIn: 'volumnDiff', keyOut: 'param', legacy: true },
                     { keyIn: 'vbr', keyOut: 'param' },
                     { keyIn: 'vsr', keyOut: 'param' },
+                    { keyIn: 'vdr', keyOut: 'param', legacy: true },
+                ],
+            },
+            {
+                method: 'maNormAbs',
+                optMethod: null,
+                deals: [
+                    { keyIn: 'volumnDiff', keyOut: 'param' },
+                    { keyIn: 'vdr', keyOut: 'param' },
+                ],
+            },
+            {
+                method: 'emaNormAbs',
+                optMethod: null,
+                deals: [
+                    { keyIn: 'volumnDiff', keyOut: 'param' },
+                    { keyIn: 'vdr', keyOut: 'param' },
+                ],
+            },
+            {
+                method: 'vecNormAbs',
+                optMethod: null,
+                deals: [
+                    { keyIn: 'volumnDiff', keyOut: 'param' },
                     { keyIn: 'vdr', keyOut: 'param' },
                 ],
             },

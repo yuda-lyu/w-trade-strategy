@@ -131,6 +131,10 @@ describe('solve', function() {
         assert.strictEqual(isKeyCloseOnly('price_ohlc_none_RSI_rsi_1day'), true)
         assert.strictEqual(isKeyCloseOnly('price_ohlc_none_ADX_adx_1day'), false)
         assert.strictEqual(isKeyCloseOnly('price_vbs_volumn_param_maNorm_1day'), false)
+        for (let m of ['maNormAbs', 'emaNormAbs', 'vecNormAbs']) {
+            assert.strictEqual(isKeyCloseOnly(`price_ohlc_Close_param_${m}_1day`), true, m)
+            assert.strictEqual(isKeyCloseOnly(`price_vbs_volumnDiff_param_${m}_1day`), false, m)
+        }
         assert.strictEqual(isKeyCloseOnly('index_ohlc_Close_param_ema_1day'), true)
         assert.strictEqual(isKeyCloseOnly('weird_key'), false)
         assert.deepStrictEqual(filterKeysCloseOnly(['price_ohlc_none_RSI_rsi_1day', 'price_ohlc_none_ADX_adx_1day']), ['price_ohlc_none_RSI_rsi_1day'])

@@ -24,7 +24,8 @@ import { chkWallClockBound } from '../util/wallClock.mjs'
 /**
  * 建立method名稱對應計算函數之映射(供w-data-trade dataConvert與dataCalibrate呼叫)
  *
- * 內建method為w-data-trade之各calc(取值類orig、ma、maNorm、ema、emaNorm、vec、vecNorm與指標類kdj、macd、vortex、rsi、klr、atr、bbpb、obv、mfi、adx、donchian、supertrend、keltner、vwap、cvd、ats、ichimoku、candle、dirChange、momz、volx、down、flow)；dirChange(方向改變法calcDirChange)之表為門檻百分比(期別段`${門檻}pct`)，intervalSec只檢核、不換算其標籤；momz、volx、down、flow(calcMomz波動標準化之動能、calcVolx波動之延伸、calcDown下跌之統計、calcFlow主動買賣量之水準與速度，w-data-trade >= 1.0.67)用各calc內建之週期表(根數3、4、5、6、12、24、42、90、180)，期別標籤依intervalSec換算(根數 × 每根秒數，同ma、rsi等)
+ * 內建method為w-data-trade之各calc(取值類orig、ma、maNorm、maNormAbs、ema、emaNorm、emaNormAbs、vec、vecNorm、vecNormAbs與指標類kdj、macd、vortex、rsi、klr、atr、bbpb、obv、mfi、adx、donchian、supertrend、keltner、vwap、cvd、ats、ichimoku、candle、dirChange、momz、volx、down、flow)；dirChange(方向改變法calcDirChange)之表為門檻百分比(期別段`${門檻}pct`)，intervalSec只檢核、不換算其標籤；momz、volx、down、flow(calcMomz波動標準化之動能、calcVolx波動之延伸、calcDown下跌之統計、calcFlow主動買賣量之水準與速度，w-data-trade >= 1.0.67)用各calc內建之週期表(根數3、4、5、6、12、24、42、90、180)，期別標籤依intervalSec換算(根數 × 每根秒數，同ma、rsi等)
+ * maNorm、emaNorm、vecNorm之分母為當根值；maNormAbs、emaNormAbs、vecNormAbs之分母為同一段期數之平均絕對值(opt.normBase 'meanAbs')，供有正有負之來源欄位使用
  * 每次呼叫皆把intervalSec(每根K線之秒數)併入傳給calc之opt(w-data-trade >= 1.0.50，根數為本)：各calc內建週期表之值為根數，不隨K線週期改變，期別標籤(即輸出key之period)= 根數 × intervalSec(4hr為14400即與內建標籤相同)；呼叫端給之optMethod(index側偏移參數等)原樣保留，其內之intervalSec可覆寫
  * calcs可擴充或覆寫method，函數簽章(arr, keyIn, optMethod) => rrs，rrs為各期[{period, len, vs: [{time, ...keyOuts}]}]
  * intervalSec依w-data-trade之chkIntervalSec檢核(60之正整數倍且至多31536000，數值或數字字串，轉為數值)，給了而無效即throw `invalid opt.intervalSec: must be a positive integer multiple of 60 up to 31536000`，null與未給取預設14400；已移除之舊選項barsPerDay視為未知鍵，不收
@@ -38,7 +39,7 @@ import { chkWallClockBound } from '../util/wallClock.mjs'
  *
  * let kp = buildKp({ myCalc: async (arr, keyIn, optMethod) => [{ period: '1bar', len: 1, vs: [] }] }, { intervalSec: 3600 })
  * console.log(Object.keys(kp).length, typeof kp.rsi, typeof kp.myCalc)
- * // => 31 function function
+ * // => 34 function function
  *
  */
 let buildKp = (calcs = {}, opt = {}) => {
@@ -49,10 +50,13 @@ let buildKp = (calcs = {}, opt = {}) => {
         orig: async (arr, key, opt2 = {}) => wdt.calcOrig(arr, key, o(opt2)),
         ma: (arr, key, opt2 = {}) => wdt.calcMa(arr, key, o(opt2, { norm: false })),
         maNorm: (arr, key, opt2 = {}) => wdt.calcMa(arr, key, o(opt2, { norm: true })),
+        maNormAbs: (arr, key, opt2 = {}) => wdt.calcMa(arr, key, o(opt2, { norm: true, normBase: 'meanAbs' })),
         ema: (arr, key, opt2 = {}) => wdt.calcEma(arr, key, o(opt2, { norm: false })),
         emaNorm: (arr, key, opt2 = {}) => wdt.calcEma(arr, key, o(opt2, { norm: true })),
+        emaNormAbs: (arr, key, opt2 = {}) => wdt.calcEma(arr, key, o(opt2, { norm: true, normBase: 'meanAbs' })),
         vec: (arr, key, opt2 = {}) => wdt.calcVec(arr, key, o(opt2, { norm: false })),
         vecNorm: (arr, key, opt2 = {}) => wdt.calcVec(arr, key, o(opt2, { norm: true })),
+        vecNormAbs: (arr, key, opt2 = {}) => wdt.calcVec(arr, key, o(opt2, { norm: true, normBase: 'meanAbs' })),
         kdj: (arr, key, opt2 = {}) => wdt.calcKdj(arr, key, o(opt2)),
         macd: (arr, key, opt2 = {}) => wdt.calcMacd(arr, key, o(opt2)),
         vortex: (arr, key, opt2 = {}) => wdt.calcVortex(arr, key, o(opt2)),
@@ -140,17 +144,19 @@ let validateDef = (def, i) => {
             throw new Error(`defs[${id}].methods[${j}].deals須為非空陣列`)
         }
         //deals, 未指定keyIn者對每個keysIn各展開一筆(使nm能逐keyIn凍結)
+        //  legacy為true(停用之輸出)者原樣帶入, 由buildParams決定是否計算
         let deals = []
         for (let d of m.deals) {
             if (!iseobj(d) || !isestr(d.keyOut)) {
                 throw new Error(`defs[${id}].methods[${j}].deals之各元素須含keyOut`)
             }
+            let ext = { nm: iseobj(d.nm) ? d.nm : null, ...(d.legacy === true ? { legacy: true } : {}) }
             if (isestr(d.keyIn)) {
-                deals.push({ keyIn: d.keyIn, keyOut: d.keyOut, nm: iseobj(d.nm) ? d.nm : null })
+                deals.push({ keyIn: d.keyIn, keyOut: d.keyOut, ...ext })
             }
             else {
                 for (let keyIn of keysInUse) {
-                    deals.push({ keyIn, keyOut: d.keyOut, nm: iseobj(d.nm) ? d.nm : null })
+                    deals.push({ keyIn, keyOut: d.keyOut, ...ext })
                 }
             }
         }
@@ -403,7 +409,7 @@ let nmByPeriodOf = (periods, nmStat) => {
 /**
  * 由K線序列計算指標參數(因子)序列並儲存至cfg.fds.param
  *
- * 參數定義預設為內建目錄(抽自使用端既有管線之34個定義，另增方向改變法與價格側之波動標準化動能、波動延伸、下跌統計、主動買賣量流共5個定義，共39個定義、170個輸出)，可由opt.defs整組替換或opt.extraDefs追加，定義格式見src/params/catalog.mjs
+ * 參數定義預設為內建目錄(抽自使用端既有管線之34個定義，另增方向改變法與價格側之波動標準化動能、波動延伸、下跌統計、主動買賣量流共5個定義，共39個定義、170個輸出，另有停用之輸出6個)，可由opt.defs整組替換或opt.extraDefs追加，定義格式見src/params/catalog.mjs
  * 各定義經三道過濾: cfg.useIndex為false時剔除cointpe為'index'者；數據缺少定義fields任一欄位者剔除(供僅有OHLC之股價等數據)；opt.only/opt.exclude依id取捨
  * z-score正規化之nm(avg,std)由數據自算並凍結於cfg.fds.meta/params.json，之後重算參數時沿用凍結值(數據延長不致使既有策略之門檻失真)；opt.recalibrate為true時重算
  * nm之算法：指標一律以全部K線計算(同寫出之序列，起點為資料起點)，nm只取時間落於opt.nmPeriod(預設訓練期；含頭含尾)內之指標值統計，故寫出之序列於該期間內即為標準化(依nmStat之定義中心0、尺度1)；opt.nmPeriod是統計窗而非計算範圍，窗前之K線供指標暖機與累積；nm期間內無K線即throw
@@ -411,6 +417,7 @@ let nmByPeriodOf = (periods, nmStat) => {
  * 無任何值之期(根數不足、期間內未曾成立之門檻)不留序列檔：寫出後移除param/內內容解析後為長度0之陣列之json檔(含舊版本寫出者與本次未處理之定義者；其他檔不動)，其鍵不列入keys；有移除時另記於meta/params.json之emptyKeys並隨回傳列出(只列本次移除者)，無移除時兩處皆無此欄
  * nm之取法有二軸(皆選配，預設即現行): opt.nmScope為'key'(預設)時同一輸出欄(`${id}|${method}|${keyIn}|${keyOut}`)之各期別共用一組nm，為'period'時另依各期別各自算一組(meta.nm[鍵] = {avg,std,byPeriod:{期別標籤:{avg,std}}}，頂層為各期別攤平之值，供無對應期別時沿用；byPeriod只收有效值至少50筆(固定下限，不設選項)且尺度大於0之期別，其餘期別沿用頂層；於本套件外自行以meta.nm正規化新數據者須依期別取byPeriod，只讀頂層會與寫出之序列不一致)；opt.nmStat為'meanStd'(預設)時取平均與標準差，為'medianIqr'時取中位數與(q75 − q25) ÷ 1.349(尺度不可用者先退回平均與標準差，仍不行為{avg:0,std:1})，後者對重尾較穩健
  * 給了而無效即throw `invalid opt.nmScope: must be one of 'key', 'period'`、`invalid opt.nmStat: must be one of 'meanStd', 'medianIqr'`(不含輸入值，先於任何建夾與寫檔，含口徑標記)；二者於新建或opt.recalibrate重算時凍結於meta/params.json之nmScope與nmStat(兩者皆為預設時不寫入，使既有工作根逐位元組不變；meta無此二欄者視為預設)，已凍結者沿用凍結值(本次所給不同者log一行，須opt.recalibrate才改；meta內凍結之nmScope或nmStat無效者throw固定訊息`invalid cfg.root: must have a valid nmScope in meta/params.json, one of 'key', 'period'; use opt.recalibrate or a new work root`、`invalid cfg.root: must have a valid nmStat in meta/params.json, one of 'meanStd', 'medianIqr'; use opt.recalibrate or a new work root`)；二者之一非預設而所裝w-data-trade之dataConvert未回傳periods、median、q25、q75者throw(須較新之w-data-trade)
+ * 定義內標為legacy之輸出(停用；內建目錄為price_vbs之volumnDiff與vdr以當根值為分母者，共6個)只在meta/params.json已有其nm之工作根計算(opt.recalibrate重算時亦然，以重算前之meta為準)，新建之工作根不計算、不寫入meta；某定義之輸出全為停用而皆不計算者列入dropped
  * index側帶optMethod之指標預設以w-data-trade dataCalibrate對price側同名keyOut校正偏移參數(新幣種之index量級與ETH不同)，結果亦凍結於meta；opt.calibrateIndex為false時直接採定義值；校正之口徑同nm(指標自資料起點計算，兩側皆只取nm期間內之值比對；校正之計算只餵至nm期間之末之K線)
  * opt.series可直接寫入外部自行計算之序列({key:[{time,param}]})，opt.calcs可擴充或覆寫method對應之計算函數
  * 輸出檔名由w-data-trade dataConvert決定: `${cointpe}_${keyKind}_${keyIn}_${keyOut}_${method}_${period}.json`
@@ -515,6 +522,23 @@ let buildParams = async (cfg, opt = {}) => {
         }
         return true
     })
+
+    //meta, 凍結之nm與optMethod(讀取先於停用輸出之取捨; opt.recalibrate之捨棄於其後)
+    let fpMeta = path.resolve(fdMeta, 'params.json')
+    let meta = readJsonOr(fpMeta, null)
+
+    //停用之輸出(deal.legacy): 只留工作根已凍結其nm者, 使既有策略引用之序列照常延長; 其餘(含新建之工作根)不計算
+    let nmHad = iseobj(get(meta, 'nm', null)) ? meta.nm : {}
+    defs = filter(map(defs, (def) => {
+        let methods = map(def.methods, (m) => ({ ...m, deals: filter(m.deals, (d) => d.legacy !== true || haskey(nmHad, nmKeyOf(def, m.method, d.keyIn, d.keyOut))) }))
+        return { ...def, methods: filter(methods, (m) => m.deals.length > 0) }
+    }), (def) => {
+        if (def.methods.length === 0) {
+            dropped.push({ id: def.id, reason: '輸出皆已停用' })
+            return false
+        }
+        return true
+    })
     if (defs.length === 0 && !iseobj(get(opt, 'series'))) {
         throw new Error(`無可計算之參數定義(dropped: ${JSON.stringify(dropped)})`)
     }
@@ -538,9 +562,7 @@ let buildParams = async (cfg, opt = {}) => {
     //withIv, 交給dataConvert之optMethod一律帶cfg.intervalSec(各method同一每根秒數, 含不讀選項之orig)
     let withIv = (om) => ({ ...om, intervalSec: cfg.intervalSec })
 
-    //meta
-    let fpMeta = path.resolve(fdMeta, 'params.json')
-    let meta = readJsonOr(fpMeta, null)
+    //meta, 新建或opt.recalibrate重算者自空白起
     let metaNew = false
     if (!iseobj(meta) || get(opt, 'recalibrate', false) === true) {
         meta = { nm: {}, optMethod: {}, nmPeriod: null }

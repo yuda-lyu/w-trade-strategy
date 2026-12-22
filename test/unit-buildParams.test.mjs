@@ -5,7 +5,7 @@ import { createHash } from 'crypto'
 import normalizeCfg from '../src/cfg.mjs'
 import buildOhlc from '../src/data/buildOhlc.mjs'
 import createPipeline from '../src/createPipeline.mjs'
-import buildParams, { buildKp, nmKeyOf, resolveNmOpt, nmOfStat, nmByPeriodOf } from '../src/params/buildParams.mjs'
+import buildParams, { buildKp, validateDef, nmKeyOf, resolveNmOpt, nmOfStat, nmByPeriodOf } from '../src/params/buildParams.mjs'
 import CATALOG from '../src/params/catalog.mjs'
 import wdt from 'w-data-trade/src/WDataTrade.mjs'
 import periodInfo from 'w-data-trade/src/periodInfo.mjs'
@@ -34,6 +34,13 @@ import { quickDetOf } from './tools/solveDet.mjs'
 let fdTmp = buildFdTmp('buildParams')
 let n = 500 //500根4hr=83天, 涵蓋30day(180根)週期
 
+//LEGACY_OUTS, 停用之輸出(price_vbs之有正有負欄位以當根值為分母者; 近0時放大至任意倍且整列變號而輸出不變); LEGACY_NM為其nm鍵
+let LEGACY_OUTS = ['volumnDiff', 'vdr'].flatMap((keyIn) => ['maNorm', 'emaNorm', 'vecNorm'].map((method) => ({ keyIn, method })))
+let LEGACY_NM = LEGACY_OUTS.map((x) => `price_vbs|${x.method}|${x.keyIn}|param`)
+
+//OLD_VBS, 停用前之內建目錄: 去掉以平均絕對值為分母之3個method與各deal之legacy(供產生舊版之工作根與改動前之快照對照)
+let OLD_VBS = CATALOG.map((d) => ({ ...d, methods: d.methods.filter((m) => !/NormAbs$/.test(m.method)).map((m) => ({ ...m, deals: m.deals.map((x) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== 'legacy'))) })) }))
+
 
 describe('buildParams', function() {
 
@@ -45,13 +52,9 @@ describe('buildParams', function() {
         assert.strictEqual(CATALOG.length, 39)
         assert.strictEqual(CATALOG.filter((d) => d.cointpe === 'price').length, 25)
         assert.strictEqual(CATALOG.filter((d) => d.cointpe === 'index').length, 14)
-        let nDeals = 0
-        for (let d of CATALOG) {
-            for (let m of d.methods) {
-                nDeals += m.deals.length
-            }
-        }
-        assert.strictEqual(nDeals, 170)
+        let deals = CATALOG.flatMap((d) => d.methods.flatMap((m) => m.deals))
+        assert.strictEqual(deals.filter((x) => !x.legacy).length, 170)
+        assert.strictEqual(deals.filter((x) => x.legacy).length, 6) //停用之輸出
         //慣例: 定義id皆小寫(底線分段), 目錄依id字母序(新增定義依序插入; 方向改變法price_ohlc_dirchange位於price_ohlc_cvd之後、price_ohlc_donchian之前; 下跌統計price_ohlc_down位於price_ohlc_donchian之後、主動買賣量流price_ohlc_flow之前、其後為price_ohlc_ichimoku; 動能price_ohlc_momz位於price_ohlc_mfi之後、price_ohlc_obv之前; 波動延伸price_ohlc_volx位於price_ohlc_supertrend之後、price_ohlc_vortex之前)
         let ids = CATALOG.map((d) => d.id)
         assert.ok(ids.every((id) => /^[a-z]+(_[a-z]+)+$/.test(id)), 'id須皆小寫')
@@ -66,7 +69,257 @@ describe('buildParams', function() {
         assert.deepStrictEqual(vbs.fields, ['Volumn', 'TakerBuyBaseAssetVolume'])
     })
 
-    it('only子集: key命名與檔數, nm凍結於meta且第二次沿用', async function() {
+    it('停用之輸出(deal.legacy)之目錄: 恰為price_vbs之volumnDiff與vdr以當根值為分母者6個, 且各有以平均絕對值為分母之對應輸出; 其餘定義無停用者', function() {
+        let L = CATALOG.flatMap((d) => d.methods.flatMap((m) => m.deals.map((x) => ({ id: d.id, method: m.method, keyIn: x.keyIn, legacy: x.legacy }))))
+        let tag = (x) => `${x.id}|${x.method}|${x.keyIn}`
+        assert.deepStrictEqual(L.filter((x) => x.legacy !== undefined).map(tag).sort(), LEGACY_OUTS.map((x) => `price_vbs|${x.method}|${x.keyIn}`).sort())
+        assert.ok(L.every((x) => x.legacy === undefined || x.legacy === true))
+        let abs = L.filter((x) => /NormAbs$/.test(x.method))
+        assert.deepStrictEqual(abs.map(tag).sort(), LEGACY_OUTS.map((x) => `price_vbs|${x.method}Abs|${x.keyIn}`).sort())
+        //目錄為公開匯出, 檔頭之格式: 各method帶optMethod(null=無)
+        assert.ok(CATALOG.every((d) => d.methods.every((m) => Object.prototype.hasOwnProperty.call(m, 'optMethod'))))
+    })
+
+    it('停用之輸出於新建之工作根: 不寫序列、不寫nm; volumnDiff與vdr改為maNormAbs、emaNormAbs、vecNormAbs; 序列 = (手算原值 − nm.avg) / nm.std; 買賣互換(差額整列變號)時原值亦整列變號', async function() {
+        this.timeout(120000)
+        let mk = async (name, swap) => {
+            let arr = genArrPrice(500).map((v) => (swap ? { ...v, TakerBuyBaseAssetVolume: v.Volumn - v.TakerBuyBaseAssetVolume } : v))
+            let { cfg } = cfgOf(fdTmp, 500, { root: path.resolve(fdTmp, name), source: { price: arr }, useIndex: false })
+            let c = normalizeCfg(cfg)
+            await buildOhlc(c)
+            return { c, arr }
+        }
+        let { c, arr } = await mk('lgNew', false)
+        let r = await buildParams(c, { only: ['price_vbs'] })
+        let meta = JSON.parse(fs.readFileSync(path.resolve(c.fds.meta, 'params.json'), 'utf8'))
+        let isDiff = (k) => /^price_vbs_(volumnDiff|vdr)_/.test(k)
+        assert.deepStrictEqual([...new Set(r.keys.filter(isDiff).map((k) => k.split('_')[4]))].sort(), ['emaNormAbs', 'maNormAbs', 'vecNormAbs'])
+        assert.deepStrictEqual(Object.keys(meta.nm).filter((k) => LEGACY_NM.includes(k)), [])
+        assert.strictEqual(r.nmComputed, 15 + 6) //其餘5欄 × 3種 + 新分母之6個
+        assert.ok(r.keys.includes('price_vbs_volumn_param_maNorm_1day') && !r.keys.some((k) => /^price_vbs_volumn_param_.*Abs_/.test(k)))
+        //手算: 1day為6根; maNormAbs = (6根平均 − 當根) ÷ 6根絕對值平均(均線減現值, 同maNorm之方向); vecNormAbs = (當根 − 6根前) ÷ 含兩端7根之絕對值平均
+        let d = arr.map((v) => 2 * v.TakerBuyBaseAssetVolume - v.Volumn)
+        assert.ok(d.some((x) => x > 0) && d.some((x) => x < 0), '鑑別前提: 差額有正有負')
+        let mean = (vs) => vs.reduce((a, b) => a + b, 0) / vs.length
+        let mabs = (vs) => mean(vs.map((x) => Math.abs(x)))
+        //  emaNormAbs: 平滑係數α = 2/(6+1), 種子為前6根之平均(分母之種子為前6根絕對值之平均), 其後遞迴; (均線減現值) ÷ 絕對值之均線
+        let emaAbs = (i) => {
+            if (i < 5) {
+                return null
+            }
+            let a = 2 / 7
+            let e = mean(d.slice(0, 6))
+            let m = mabs(d.slice(0, 6))
+            for (let j = 6; j <= i; j++) {
+                e = a * d[j] + (1 - a) * e
+                m = a * Math.abs(d[j]) + (1 - a) * m
+            }
+            return (e - d[i]) / m
+        }
+        let raws = {
+            maNormAbs: (i) => (i < 5 ? null : (mean(d.slice(i - 5, i + 1)) - d[i]) / mabs(d.slice(i - 5, i + 1))),
+            emaNormAbs: emaAbs,
+            vecNormAbs: (i) => (i < 6 ? null : (d[i] - d[i - 6]) / mabs(d.slice(i - 6, i + 1))),
+        }
+        assert.ok(d.some((x, i) => i >= 6 && x !== 0 && Math.abs(raws.maNormAbs(i) - (mean(d.slice(i - 5, i + 1)) - x) / x) > 1e-3), '鑑別前提: 兩種分母之值不同')
+        let readP = (c, k) => JSON.parse(fs.readFileSync(path.resolve(c.fds.param, `${k}.json`), 'utf8'))
+        for (let method of Object.keys(raws)) {
+            let nm = meta.nm[`price_vbs|${method}|volumnDiff|param`]
+            let ser = readP(c, `price_vbs_volumnDiff_param_${method}_1day`)
+            let idx = new Map(arr.map((v, i) => [v.time, i]))
+            assert.ok(ser.length >= 490, method)
+            for (let v of ser) {
+                let e = (raws[method](idx.get(v.time)) - nm.avg) / nm.std
+                assert.ok(Math.abs(v.param - e) < 1e-9 * (1 + Math.abs(e)), `${method} ${v.time} 期望 ${e} 實得 ${v.param}`)
+            }
+        }
+        //買賣互換
+        let { c: c2 } = await mk('lgSwap', true)
+        await buildParams(c2, { only: ['price_vbs'] })
+        let meta2 = JSON.parse(fs.readFileSync(path.resolve(c2.fds.meta, 'params.json'), 'utf8'))
+        for (let method of ['maNormAbs', 'emaNormAbs', 'vecNormAbs']) {
+            let back = (c, mt) => readP(c, `price_vbs_volumnDiff_param_${method}_1day`).map((v) => v.param * mt.nm[`price_vbs|${method}|volumnDiff|param`].std + mt.nm[`price_vbs|${method}|volumnDiff|param`].avg)
+            let a = back(c, meta)
+            let b = back(c2, meta2)
+            assert.ok(a.length > 400 && a.every((x, i) => Math.abs(x + b[i]) < 1e-9), method)
+        }
+    })
+
+    it('停用之輸出於既有工作根(meta已凍結其nm): 序列檔與nm逐位不變、數據延長時照常延長至末根; 新分母之輸出同時加入; recalibrate重算後仍計算', async function() {
+        this.timeout(240000)
+        let all = genArrPrice(560)
+        let root = path.resolve(fdTmp, 'lgOld')
+        let mkC = async (m) => {
+            let { cfg } = cfgOf(fdTmp, m, { root, source: { price: all.slice(0, m) }, useIndex: false, train: { timeStart: all[0].time, timeEnd: all[499].time } })
+            let c = normalizeCfg(cfg)
+            await buildOhlc(c)
+            return c
+        }
+        let readM = (c) => JSON.parse(fs.readFileSync(path.resolve(c.fds.meta, 'params.json'), 'utf8'))
+        let bufOf = (c, k) => fs.readFileSync(path.resolve(c.fds.param, `${k}.json`))
+        let c = await mkC(500)
+        let r0 = await buildParams(c, { defs: OLD_VBS, only: ['price_vbs', 'price_ohlc_close'] }) //舊版之目錄
+        let meta0 = readM(c)
+        let isLg = (k) => /^price_vbs_(volumnDiff|vdr)_param_(maNorm|emaNorm|vecNorm)_/.test(k)
+        let lgKeys = r0.keys.filter(isLg)
+        assert.strictEqual(lgKeys.length, 46) //2欄(volumnDiff、vdr) × (maNorm 6期 + emaNorm 6期 + vecNorm 11期)
+        assert.deepStrictEqual(LEGACY_NM.filter((k) => !(k in meta0.nm)), [])
+        let snap = r0.keys.map((k) => [k, bufOf(c, k)])
+        //升版重跑
+        let r1 = await buildParams(c, { only: ['price_vbs', 'price_ohlc_close'] })
+        let meta1 = readM(c)
+        assert.strictEqual(r1.nmComputed, 6)
+        assert.deepStrictEqual(r1.keys.filter((k) => !/NormAbs_/.test(k)), r0.keys)
+        assert.strictEqual(r1.keys.filter((k) => /NormAbs_/.test(k)).length, lgKeys.length)
+        for (let [k, buf] of snap) {
+            assert.ok(bufOf(c, k).equals(buf), `既有序列檔逐位不變: ${k}`)
+        }
+        for (let k of Object.keys(meta0.nm)) {
+            assert.deepStrictEqual(meta1.nm[k], meta0.nm[k], k)
+        }
+        //數據延長: 停用之輸出亦延長至末根, 前段不變
+        let c2 = await mkC(560)
+        await buildParams(c2, { only: ['price_vbs', 'price_ohlc_close'] })
+        for (let k of lgKeys) {
+            let ser = JSON.parse(bufOf(c2, k))
+            assert.strictEqual(ser[ser.length - 1].time, all[559].time, k)
+            assert.deepStrictEqual(ser.slice(0, -60), JSON.parse(snap.find((x) => x[0] === k)[1]), k)
+        }
+        //recalibrate: 以重算前之meta判定, 仍計算且nm重算
+        let r3 = await buildParams(c2, { only: ['price_vbs'], recalibrate: true, nmPeriod: 'all' })
+        let meta3 = readM(c2)
+        assert.strictEqual(r3.nmComputed, 27)
+        assert.deepStrictEqual(LEGACY_NM.filter((k) => !(k in meta3.nm)), [])
+        assert.ok(LEGACY_NM.some((k) => meta3.nm[k].std !== meta0.nm[k].std))
+    })
+
+    it('停用之輸出逐個判定: meta只凍結其中1個者只計算該1個; 輸出皆已停用之定義列入dropped, 無其他可計算者即throw; 非true之legacy不視為停用', async function() {
+        this.timeout(120000)
+        let { cfg } = cfgOf(fdTmp, 300, { root: path.resolve(fdTmp, 'lgPart') })
+        let c = normalizeCfg(cfg)
+        await buildOhlc(c)
+        let one = OLD_VBS.filter((d) => d.id === 'price_vbs').map((d) => ({ ...d, methods: [{ method: 'maNorm', deals: [{ keyIn: 'vdr', keyOut: 'param' }] }] }))
+        await buildParams(c, { defs: one })
+        let r = await buildParams(c, { only: ['price_vbs'] })
+        let got = Object.keys(r.meta.nm).filter((k) => LEGACY_NM.includes(k))
+        assert.deepStrictEqual(got, ['price_vbs|maNorm|vdr|param'])
+        assert.deepStrictEqual([...new Set(r.keys.filter((k) => /_(volumnDiff|vdr)_param_(ma|ema|vec)Norm_/.test(k)).map((k) => k.split('_').slice(2, 5).join('_')))], ['vdr_param_maNorm'])
+        let mkDef = (legacy) => ({ id: 'price_ohlc_lg', cointpe: 'price', keyKind: 'ohlc', fields: ['Close'], keysIn: ['Close'], methods: [{ method: 'ma', deals: [{ keyOut: 'param', legacy }] }] })
+        let r2 = await buildParams(c, { defs: [mkDef(true), CATALOG.find((d) => d.id === 'price_ohlc_close')] })
+        assert.deepStrictEqual(r2.dropped, [{ id: 'price_ohlc_lg', reason: '輸出皆已停用' }])
+        assert.deepStrictEqual(r2.defs, ['price_ohlc_close'])
+        await assert.rejects(buildParams(c, { defs: [mkDef(true)] }), /無可計算之參數定義/)
+        for (let v of [false, 1, 'true', null, undefined]) {
+            assert.ok(!('legacy' in validateDef(mkDef(v), 0).methods[0].deals[0]), String(v))
+        }
+        assert.deepStrictEqual(validateDef(mkDef(true), 0).methods[0].deals, [{ keyIn: 'Close', keyOut: 'param', nm: null, legacy: true }])
+        //非true者視為未標: 新建之工作根照常計算
+        for (let v of [false, 1, 'true']) {
+            let r3 = await buildParams(c, { defs: [mkDef(v)] })
+            assert.deepStrictEqual(r3.dropped, [], String(v))
+            assert.ok(r3.keys.includes('price_ohlc_Close_param_ma_1day'), String(v))
+            fs.rmSync(path.resolve(c.fds.meta, 'params.json'))
+            fs.rmSync(c.fds.param, { recursive: true, force: true })
+        }
+    })
+
+    //mkRoot, 以指定之K線(取前m根; 訓練期固定為前500根)建立或延長同一工作根之序列
+    let mkRoot = (name, all) => async (m) => {
+        let { cfg } = cfgOf(fdTmp, m, { root: path.resolve(fdTmp, name), source: { price: all.slice(0, m) }, useIndex: false, train: { timeStart: all[0].time, timeEnd: all[499].time } })
+        let c = normalizeCfg(cfg)
+        await buildOhlc(c)
+        return c
+    }
+    let readMeta = (c) => JSON.parse(fs.readFileSync(path.resolve(c.fds.meta, 'params.json'), 'utf8'))
+    let lastOf = (c, k) => JSON.parse(fs.readFileSync(path.resolve(c.fds.param, `${k}.json`), 'utf8')).slice(-1)[0].time
+    let LG_KEY = 'price_vbs_volumnDiff_param_maNorm_1day' //停用輸出之一個序列鍵
+
+    it('停用之輸出與opt.only／opt.exclude: 選掉price_vbs時停用序列停在舊時刻(既有行為), 再選回仍依meta判定而延長; 以recalibrate重算且該次選掉price_vbs者meta不再有其nm, 之後不再計算', async function() {
+        this.timeout(240000)
+        let all = genArrPrice(580)
+        let mkC = mkRoot('lgSel', all)
+        let c = await mkC(500)
+        await buildParams(c, { defs: OLD_VBS, only: ['price_vbs', 'price_ohlc_close'] })
+        let c2 = await mkC(560)
+        for (let opt of [{ only: ['price_ohlc_close'] }, { exclude: ['price_vbs'] }]) {
+            await buildParams(c2, { defs: CATALOG.filter((d) => ['price_vbs', 'price_ohlc_close'].includes(d.id)), ...opt })
+            assert.strictEqual(lastOf(c2, LG_KEY), all[499].time) //未選到: 停在舊時刻
+            assert.deepStrictEqual(LEGACY_NM.filter((k) => !(k in readMeta(c2).nm)), []) //nm仍在meta
+        }
+        await buildParams(c2, { only: ['price_vbs', 'price_ohlc_close'] })
+        assert.strictEqual(lastOf(c2, LG_KEY), all[559].time)
+        //recalibrate且選掉price_vbs: meta只留本次計算者, 停用輸出之nm鍵消失, 之後不再計算(README〈限制與注意〉: 須自行刪除其序列檔)
+        await buildParams(c2, { recalibrate: true, only: ['price_ohlc_close'] })
+        assert.deepStrictEqual(LEGACY_NM.filter((k) => k in readMeta(c2).nm), [])
+        let c3 = await mkC(580)
+        let r = await buildParams(c3, { only: ['price_vbs', 'price_ohlc_close'] })
+        assert.deepStrictEqual(LEGACY_NM.filter((k) => k in r.meta.nm), [])
+        assert.strictEqual(lastOf(c3, LG_KEY), all[559].time)
+    })
+
+    it('停用之輸出且定義自帶nm: legacy優先, 新建之工作根不計算(不因自帶nm而凍結); 已列入計算者照現行順序(meta凍結值優先, recalibrate重算時採定義值)', async function() {
+        this.timeout(120000)
+        let all = genArrPrice(560)
+        let mkDef = (extra) => ({ id: 'price_ohlc_lg', cointpe: 'price', keyKind: 'ohlc', fields: ['Close'], keysIn: ['Close'], methods: [{ method: 'ma', deals: [{ keyOut: 'param', ...extra }] }] })
+        let own = { nm: { avg: 5, std: 2 }, legacy: true }
+        let close = CATALOG.find((d) => d.id === 'price_ohlc_close')
+        let key = 'price_ohlc_Close_param_ma_1day'
+        let nk = 'price_ohlc_lg|ma|Close|param'
+        //新建之工作根
+        let cN = await mkRoot('lgOwnNew', all)(500)
+        let rN = await buildParams(cN, { defs: [mkDef(own), close] })
+        assert.deepStrictEqual(rN.dropped, [{ id: 'price_ohlc_lg', reason: '輸出皆已停用' }])
+        assert.ok(!(nk in rN.meta.nm))
+        assert.ok(!fs.existsSync(path.resolve(cN.fds.param, `${key}.json`)))
+        //既有工作根(meta已有其nm, 由停用前之定義自算)
+        let mkC = mkRoot('lgOwnOld', all)
+        let c = await mkC(500)
+        await buildParams(c, { defs: [mkDef({})] })
+        let frozen = readMeta(c).nm[nk]
+        assert.ok(frozen.avg !== 5 && frozen.std !== 2, '鑑別前提: 凍結值異於定義自帶值')
+        let buf = fs.readFileSync(path.resolve(c.fds.param, `${key}.json`))
+        await buildParams(c, { defs: [mkDef(own)] })
+        assert.deepStrictEqual(readMeta(c).nm[nk], frozen) //meta凍結值優先
+        assert.ok(fs.readFileSync(path.resolve(c.fds.param, `${key}.json`)).equals(buf))
+        let r = await buildParams(c, { defs: [mkDef(own)], recalibrate: true })
+        assert.deepStrictEqual(r.meta.nm[nk], { avg: 5, std: 2 })
+        //  手算: 1day為6根之均線
+        let ser = JSON.parse(fs.readFileSync(path.resolve(c.fds.param, `${key}.json`), 'utf8'))
+        let close500 = all.slice(0, 500).map((v) => v.Close)
+        let e = (close500.slice(0, 6).reduce((a, b) => a + b, 0) / 6 - 5) / 2
+        assert.ok(Math.abs(ser[0].param - e) < 1e-9 * (1 + Math.abs(e)), `期望 ${e} 實得 ${ser[0].param}`)
+    })
+
+    it('停用之輸出之判定讀meta: meta為壞檔、非物件或nm非物件者視為無凍結值(同新建之工作根), 不拋錯, 其餘輸出照常重算', async function() {
+        this.timeout(240000)
+        let all = genArrPrice(500)
+        let mkC = mkRoot('lgBad', all)
+        let c = await mkC(500)
+        await buildParams(c, { defs: OLD_VBS, only: ['price_vbs'] })
+        for (let text of ['{', '[1]', '"x"', '5', 'null', '{"nm":5}', '{"nm":"x"}', '{"nm":[1]}']) {
+            fs.writeFileSync(path.resolve(c.fds.meta, 'params.json'), text, 'utf8')
+            let r = await buildParams(c, { only: ['price_vbs'] })
+            assert.deepStrictEqual(Object.keys(r.meta.nm).filter((k) => LEGACY_NM.includes(k)), [], text)
+            assert.strictEqual(r.nmComputed, 15 + 6, text)
+        }
+    })
+
+    it('buildKp: maNormAbs、emaNormAbs、vecNormAbs各接到calcMa、calcEma、calcVec之normBase meanAbs(同直接呼叫、異於以當根值為分母者), intervalSec照常併入', async function() {
+        let arr = genArrPrice(200).map((v) => ({ time: v.time, x: 2 * v.TakerBuyBaseAssetVolume - v.Volumn }))
+        let kp = buildKp({}, { intervalSec: 3600 })
+        for (let [m, f] of [['ma', 'calcMa'], ['ema', 'calcEma'], ['vec', 'calcVec']]) {
+            let r = await kp[`${m}NormAbs`](arr, 'x', {})
+            assert.deepStrictEqual(r, await wdt[f](arr, 'x', { intervalSec: 3600, norm: true, normBase: 'meanAbs' }), m)
+            assert.notDeepStrictEqual(r, await kp[`${m}Norm`](arr, 'x', {}), `鑑別前提: ${m}之兩種分母輸出不同`)
+            assert.ok(r.some((x) => x.period === '6hr' && x.len === 6), m)
+            //呼叫端之optMethod須轉傳(定義之optMethod經dataConvert帶入; 同dirChange, 呼叫端之intervalSec蓋過buildKp之基準值)
+            let rDay = await kp[`${m}NormAbs`](arr, 'x', { intervalSec: 86400 })
+            assert.deepStrictEqual(rDay, await wdt[f](arr, 'x', { intervalSec: 86400, norm: true, normBase: 'meanAbs' }), `${m}: 轉傳optMethod`)
+            assert.ok(rDay.some((x) => x.period === '6day' && x.len === 6), `${m}: 期別標籤隨呼叫端之intervalSec`)
+        }
+    })
+
+    it('only子集:key命名與檔數, nm凍結於meta且第二次沿用', async function() {
         this.timeout(120000)
         let { cfg } = cfgOf(fdTmp, n, { root: path.resolve(fdTmp, 'r1') })
         let c = normalizeCfg(cfg)
@@ -986,7 +1239,8 @@ describe('buildParams', function() {
         })
 
         //OLD_DEFS, 快照所依之內建目錄(1.0.39 時之 35 個定義): 其後目錄增加之 4 個定義(動能、波動延伸、下跌統計、主動買賣量流)不在內, 否則 dropped 與全目錄案之檔數必變而快照失其對照; 新增之定義另以各自之案守住(見上)
-        let OLD_DEFS = CATALOG.filter((d) => !EXTRA_IDS.includes(d.id))
+        //  price_vbs取停用輸出之前之形(OLD_VBS)
+        let OLD_DEFS = OLD_VBS.filter((d) => !EXTRA_IDS.includes(d.id))
 
         describe('預設(未給或給預設值)與1.0.39逐位元組相同', function() {
 

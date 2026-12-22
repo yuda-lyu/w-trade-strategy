@@ -229,6 +229,13 @@
   - **為何**:自寫輔助與 wsemi 之同義函數各自演化,語意差(連結、資料夾、錯誤碼、重試條件)只在例外路徑現形;改用後由 wsemi 統一維護。有效輸入之輸出逐位不變(L3 對拍)。
   - 盤點:`git grep -nE "isPidAlive|genTmpFilePath|fsRenameFileSafe|fsRealPath|isPathInside|fsGetFilesInFolder|fsIsFolder|isPlainObj" -- src`(各函數之使用點,見上列站點);`git grep -nE "Atomics\.wait" -- src` 應為空(`basis.mjs` 之 `sleepMs` 於 2026-12-21 改用 wsemi `delay` 之 `useSync: true`);`git grep -n "renameSync" -- src` 與 `git grep -nE "randomBytes\(6\)" -- src` 應為空(`recomputeLock.mjs` 之 `randomBytes(12)` 為鎖之 `token`,與暫存檔名無關)。**同類而不在本批**:`readdirSync().filter(endsWith('.json'))` 4 處(`recomputeStrategies.mjs` 3、`basis.mjs` 1)與 `process.kill` 無站點。
   - 測試:`unit-fsSite` 15 案(TS-45;`fsx` 名為 `x.json` 之資料夾與連結;`pathRelation` 之懸空 junction、不存在之磁碟機〔win32〕、`isWithin` 之 `\\?\`;`recomputeLock` 之持有者探測〔以 `process.kill` 替身驗 `ESRCH`／`EPERM`／其他錯誤、pid 超界不探測〕、暫存檔名樣式〔以 `beforeReplace` 鉤子攔暫存檔〕、改名目標為資料夾之固定訊息且 700 毫秒內結束;`basis` 暫存檔名以 `fs.writeFileSync` 之呼叫紀錄驗);`unit-recompute` C12 補 `rep.crashed` 之固定訊息(含 `(unknown)`、不含 `fdOut` 路徑與 `EPERM` 字樣;C12b 另含錯誤碼非字串者〔`(unknown)`〕)、C14;`unit-pathGuard` P05 之不存在磁碟機案由「退回字串比較」改為 `assert.throws`。**修前紅**(鏡像根):`unit-fsSite` 15 案中 12 紅 3 綠(綠者為次序同原本、只列第 1 層、`commitBasis` 改名失敗之錯誤碼與重試次數之既有行為釘住)、`unit-recompute` 2 紅。
+- **TS-46 有正有負之欄位不以當根值為分母;停用輸出之取捨(`deal.legacy`;使用端需求;2026-12-22)**:
+  - **規則**:內建目錄之 `price_vbs` 中,`volumnDiff`、`vdr` 以 `maNormAbs`、`emaNormAbs`、`vecNormAbs`(`w-data-trade` 之 `opt.normBase: 'meanAbs'`)計算;其以當根值為分母之 6 個輸出標 `legacy: true`(停用).停用之輸出**只在 `meta/params.json` 已有其 nm 之工作根計算**,逐個輸出判定;`opt.recalibrate` 以重算前之 meta 判定.日後新增以當根值為分母之輸出,來源欄位須恆正.
+  - **為何**:分母近 0 時輸出放大至任意倍,標準差由極少數極端值決定而其餘時點之 z 分數擠在 0 附近;又 f(−x) = f(x),分不出方向.既有工作根不可逕自移除:其策略仍引用原鍵,而停在舊時刻之序列之後果依讀法而異(`w-data-tdprovide` 1.0.88;2026-12-22 實跑):整批讀法(`buildGetTimeSeriesByTimeRange`,`solve`、重算所用)於所求終點晚於任一序列末筆時拋 `timeEnd[…] > timeEndData[…]`,**與策略是否引用該序列無關**,訊息亦不指出是哪一個;逐鍵讀法(`getTimeSeriesByTimeRange`)回傳較短之序列而無錯誤.
+  - **取捨之界線**:①判定只看 `meta.nm`,`legacy` 優先於定義自帶之 `nm`(自帶 `nm` 不使新建之工作根計算停用之輸出;已列入計算者 nm 取法照舊);②`recalibrate` 重算而該次以 `opt.only`／`opt.exclude` 略過該定義、或 `meta/params.json` 損毀或其 `nm` 遭刪除者,原 nm 鍵消失,之後不再計算,舊序列檔停在舊時刻(須使用端自行刪除;README 已載).**不以 `param/` 內舊序列檔之有無輔助判定**(取捨之依據只有 `meta.nm`,與 TS-40 之 nm 凍結同源).
+  - 站點:`src/params/catalog.mjs`(`price_vbs`)、`src/params/buildParams.mjs`(`buildKp` 之 3 個 method、`validateDef` 帶入 `legacy`、`buildParams` 讀 meta 後之取捨)、`src/params/keysCloseOnly.mjs`(`METHODS_BY_KEYIN`).
+  - 盤點:`git grep -c "legacy: true" -- src/params/catalog.mjs` 應為 6,皆在 `price_vbs`.
+  - 測試:`unit-buildParams`(目錄恰 6 個停用且各有對應、新建之工作根〔手算原值、買賣互換變號〕、既有工作根〔逐位不變、延長、recalibrate〕、逐個判定與 `dropped`、`legacy` 只認 `true`、`opt.only`／`exclude` 凍結部分輸出、自帶 nm 之自訂定義、`meta` 壞檔或非物件、三個 method 之接線)、`unit-solve`(`isKeyCloseOnly`).
 
 ## 3. 盤點指令與判準
 
