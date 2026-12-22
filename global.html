@@ -370,13 +370,13 @@ waitMs為等候上限, 須大於staleMs(持鎖行程被強制結束而遺留之�
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>內建參數(因子)定義目錄(39個定義、170個輸出；price 25、index 14)，各定義格式見檔頭</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>內建參數(因子)定義目錄(39個定義、170個輸出〔另有停用之輸出6個，見檔頭之legacy〕；price 25、index 14)，各定義格式見檔頭</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_catalog.mjs.html">params/catalog.mjs</a>, <a href="params_catalog.mjs.html#line44">line 44</a>
+        <a href="params_catalog.mjs.html">params/catalog.mjs</a>, <a href="params_catalog.mjs.html#line46">line 46</a>
     </li></ul></dd>
     
 
@@ -416,7 +416,7 @@ waitMs為等候上限, 須大於staleMs(持鎖行程被強制結束而遺留之�
 
 
 <div class="description usertext">
-    <p>內建參數(因子)定義目錄(39個定義、170個輸出；price 25、index 14)，各定義格式見檔頭</p>
+    <p>內建參數(因子)定義目錄(39個定義、170個輸出〔另有停用之輸出6個，見檔頭之legacy〕；price 25、index 14)，各定義格式見檔頭</p>
 </div>
 
 
@@ -4370,7 +4370,8 @@ console.log(r.meta.nBars, r.changed)</code></pre>
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>建立method名稱對應計算函數之映射(供w-data-trade dataConvert與dataCalibrate呼叫)</p>
-<p>內建method為w-data-trade之各calc(取值類orig、ma、maNorm、ema、emaNorm、vec、vecNorm與指標類kdj、macd、vortex、rsi、klr、atr、bbpb、obv、mfi、adx、donchian、supertrend、keltner、vwap、cvd、ats、ichimoku、candle、dirChange、momz、volx、down、flow)；dirChange(方向改變法calcDirChange)之表為門檻百分比(期別段<code>${門檻}pct</code>)，intervalSec只檢核、不換算其標籤；momz、volx、down、flow(calcMomz波動標準化之動能、calcVolx波動之延伸、calcDown下跌之統計、calcFlow主動買賣量之水準與速度，w-data-trade &gt;= 1.0.67)用各calc內建之週期表(根數3、4、5、6、12、24、42、90、180)，期別標籤依intervalSec換算(根數 × 每根秒數，同ma、rsi等)
+<p>內建method為w-data-trade之各calc(取值類orig、ma、maNorm、maNormAbs、ema、emaNorm、emaNormAbs、vec、vecNorm、vecNormAbs與指標類kdj、macd、vortex、rsi、klr、atr、bbpb、obv、mfi、adx、donchian、supertrend、keltner、vwap、cvd、ats、ichimoku、candle、dirChange、momz、volx、down、flow)；dirChange(方向改變法calcDirChange)之表為門檻百分比(期別段<code>${門檻}pct</code>)，intervalSec只檢核、不換算其標籤；momz、volx、down、flow(calcMomz波動標準化之動能、calcVolx波動之延伸、calcDown下跌之統計、calcFlow主動買賣量之水準與速度，w-data-trade &gt;= 1.0.67)用各calc內建之週期表(根數3、4、5、6、12、24、42、90、180)，期別標籤依intervalSec換算(根數 × 每根秒數，同ma、rsi等)
+maNorm、emaNorm、vecNorm之分母為當根值；maNormAbs、emaNormAbs、vecNormAbs之分母為同一段期數之平均絕對值(opt.normBase 'meanAbs')，供有正有負之來源欄位使用
 每次呼叫皆把intervalSec(每根K線之秒數)併入傳給calc之opt(w-data-trade &gt;= 1.0.50，根數為本)：各calc內建週期表之值為根數，不隨K線週期改變，期別標籤(即輸出key之period)= 根數 × intervalSec(4hr為14400即與內建標籤相同)；呼叫端給之optMethod(index側偏移參數等)原樣保留，其內之intervalSec可覆寫
 calcs可擴充或覆寫method，函數簽章(arr, keyIn, optMethod) =&gt; rrs，rrs為各期[{period, len, vs: [{time, ...keyOuts}]}]
 intervalSec依w-data-trade之chkIntervalSec檢核(60之正整數倍且至多31536000，數值或數字字串，轉為數值)，給了而無效即throw <code>invalid opt.intervalSec: must be a positive integer multiple of 60 up to 31536000</code>，null與未給取預設14400；已移除之舊選項barsPerDay視為未知鍵，不收</p></li></ul></dd>
@@ -4379,7 +4380,7 @@ intervalSec依w-data-trade之chkIntervalSec檢核(60之正整數倍且至多3153
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line44">line 44</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line45">line 45</a>
     </li></ul></dd>
     
 
@@ -4426,7 +4427,7 @@ intervalSec依w-data-trade之chkIntervalSec檢核(60之正整數倍且至多3153
 
     <h5 class="h5-examples">Example</h5>
     
-    <pre class="prettyprint"><code>let kp = buildKp({ myCalc: async (arr, keyIn, optMethod) => [{ period: '1bar', len: 1, vs: [] }] }, { intervalSec: 3600 })console.log(Object.keys(kp).length, typeof kp.rsi, typeof kp.myCalc)// => 31 function function</code></pre>
+    <pre class="prettyprint"><code>let kp = buildKp({ myCalc: async (arr, keyIn, optMethod) => [{ period: '1bar', len: 1, vs: [] }] }, { intervalSec: 3600 })console.log(Object.keys(kp).length, typeof kp.rsi, typeof kp.myCalc)// => 34 function function</code></pre>
 
 
 
@@ -5374,7 +5375,7 @@ console.log(p2.nBars, p2.byMode.long.length)</code></pre>
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>由K線序列計算指標參數(因子)序列並儲存至cfg.fds.param</p>
-<p>參數定義預設為內建目錄(抽自使用端既有管線之34個定義，另增方向改變法與價格側之波動標準化動能、波動延伸、下跌統計、主動買賣量流共5個定義，共39個定義、170個輸出)，可由opt.defs整組替換或opt.extraDefs追加，定義格式見src/params/catalog.mjs
+<p>參數定義預設為內建目錄(抽自使用端既有管線之34個定義，另增方向改變法與價格側之波動標準化動能、波動延伸、下跌統計、主動買賣量流共5個定義，共39個定義、170個輸出，另有停用之輸出6個)，可由opt.defs整組替換或opt.extraDefs追加，定義格式見src/params/catalog.mjs
 各定義經三道過濾: cfg.useIndex為false時剔除cointpe為'index'者；數據缺少定義fields任一欄位者剔除(供僅有OHLC之股價等數據)；opt.only/opt.exclude依id取捨
 z-score正規化之nm(avg,std)由數據自算並凍結於cfg.fds.meta/params.json，之後重算參數時沿用凍結值(數據延長不致使既有策略之門檻失真)；opt.recalibrate為true時重算
 nm之算法：指標一律以全部K線計算(同寫出之序列，起點為資料起點)，nm只取時間落於opt.nmPeriod(預設訓練期；含頭含尾)內之指標值統計，故寫出之序列於該期間內即為標準化(依nmStat之定義中心0、尺度1)；opt.nmPeriod是統計窗而非計算範圍，窗前之K線供指標暖機與累積；nm期間內無K線即throw
@@ -5382,6 +5383,7 @@ nm之算法：指標一律以全部K線計算(同寫出之序列，起點為資�
 無任何值之期(根數不足、期間內未曾成立之門檻)不留序列檔：寫出後移除param/內內容解析後為長度0之陣列之json檔(含舊版本寫出者與本次未處理之定義者；其他檔不動)，其鍵不列入keys；有移除時另記於meta/params.json之emptyKeys並隨回傳列出(只列本次移除者)，無移除時兩處皆無此欄
 nm之取法有二軸(皆選配，預設即現行): opt.nmScope為'key'(預設)時同一輸出欄(<code>${id}|${method}|${keyIn}|${keyOut}</code>)之各期別共用一組nm，為'period'時另依各期別各自算一組(meta.nm[鍵] = {avg,std,byPeriod:{期別標籤:{avg,std}}}，頂層為各期別攤平之值，供無對應期別時沿用；byPeriod只收有效值至少50筆(固定下限，不設選項)且尺度大於0之期別，其餘期別沿用頂層；於本套件外自行以meta.nm正規化新數據者須依期別取byPeriod，只讀頂層會與寫出之序列不一致)；opt.nmStat為'meanStd'(預設)時取平均與標準差，為'medianIqr'時取中位數與(q75 − q25) ÷ 1.349(尺度不可用者先退回平均與標準差，仍不行為{avg:0,std:1})，後者對重尾較穩健
 給了而無效即throw <code>invalid opt.nmScope: must be one of 'key', 'period'</code>、<code>invalid opt.nmStat: must be one of 'meanStd', 'medianIqr'</code>(不含輸入值，先於任何建夾與寫檔，含口徑標記)；二者於新建或opt.recalibrate重算時凍結於meta/params.json之nmScope與nmStat(兩者皆為預設時不寫入，使既有工作根逐位元組不變；meta無此二欄者視為預設)，已凍結者沿用凍結值(本次所給不同者log一行，須opt.recalibrate才改；meta內凍結之nmScope或nmStat無效者throw固定訊息<code>invalid cfg.root: must have a valid nmScope in meta/params.json, one of 'key', 'period'; use opt.recalibrate or a new work root</code>、<code>invalid cfg.root: must have a valid nmStat in meta/params.json, one of 'meanStd', 'medianIqr'; use opt.recalibrate or a new work root</code>)；二者之一非預設而所裝w-data-trade之dataConvert未回傳periods、median、q25、q75者throw(須較新之w-data-trade)
+定義內標為legacy之輸出(停用；內建目錄為price_vbs之volumnDiff與vdr以當根值為分母者，共6個)只在meta/params.json已有其nm之工作根計算(opt.recalibrate重算時亦然，以重算前之meta為準)，新建之工作根不計算、不寫入meta；某定義之輸出全為停用而皆不計算者列入dropped
 index側帶optMethod之指標預設以w-data-trade dataCalibrate對price側同名keyOut校正偏移參數(新幣種之index量級與ETH不同)，結果亦凍結於meta；opt.calibrateIndex為false時直接採定義值；校正之口徑同nm(指標自資料起點計算，兩側皆只取nm期間內之值比對；校正之計算只餵至nm期間之末之K線)
 opt.series可直接寫入外部自行計算之序列({key:[{time,param}]})，opt.calcs可擴充或覆寫method對應之計算函數
 輸出檔名由w-data-trade dataConvert決定: <code>${cointpe}_${keyKind}_${keyIn}_${keyOut}_${method}_${period}.json</code>
@@ -5392,7 +5394,7 @@ opt.series可直接寫入外部自行計算之序列({key:[{time,param}]})，opt
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line442">line 442</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line449">line 449</a>
     </li></ul></dd>
     
 
@@ -13360,7 +13362,7 @@ cfg.source非'binance'時throw(外部數據請直接呼叫buildOhlc)</p></li></u
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line187">line 187</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line193">line 193</a>
     </li></ul></dd>
     
 
@@ -14014,7 +14016,7 @@ cfg.source非'binance'時throw(外部數據請直接呼叫buildOhlc)</p></li></u
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_catalog.mjs.html">params/catalog.mjs</a>, <a href="params_catalog.mjs.html#line23">line 23</a>
+        <a href="params_catalog.mjs.html">params/catalog.mjs</a>, <a href="params_catalog.mjs.html#line25">line 25</a>
     </li></ul></dd>
     
 
@@ -16047,7 +16049,7 @@ console.log(ott('2023-01-01T04:00:00').format('YYYY-MM-DDTHH:mm:ssZ'), ott(ott('
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line388">line 388</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line394">line 394</a>
     </li></ul></dd>
     
 
@@ -16234,7 +16236,7 @@ console.log(ott('2023-01-01T04:00:00').format('YYYY-MM-DDTHH:mm:ssZ'), ott(ott('
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line264">line 264</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line270">line 270</a>
     </li></ul></dd>
     
 
@@ -16469,7 +16471,7 @@ console.log(ott('2023-01-01T04:00:00').format('YYYY-MM-DDTHH:mm:ssZ'), ott(ott('
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line362">line 362</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line368">line 368</a>
     </li></ul></dd>
     
 
@@ -21698,7 +21700,7 @@ let keys = removeEmptyArrayJsons('./data/param')</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line335">line 335</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line341">line 341</a>
     </li></ul></dd>
     
 
@@ -21861,7 +21863,7 @@ let keys = removeEmptyArrayJsons('./data/param')</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line281">line 281</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line287">line 287</a>
     </li></ul></dd>
     
 
@@ -22697,7 +22699,7 @@ let keys = removeEmptyArrayJsons('./data/param')</code></pre>
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line220">line 220</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line226">line 226</a>
     </li></ul></dd>
     
 
@@ -25711,7 +25713,7 @@ numTradeFinMin預設50、eqYrMin預設15(皆須為有限數值)；limit預設0(�
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line106">line 106</a>
+        <a href="params_buildParams.mjs.html">params/buildParams.mjs</a>, <a href="params_buildParams.mjs.html#line110">line 110</a>
     </li></ul></dd>
     
 
@@ -26458,7 +26460,7 @@ writeJson('./data/meta/x.json', { a: 1 }, { name: 'cfg.fds.meta' })</code></pre>
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 21 2026 19:10:47 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 22 2026 13:47:35 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
