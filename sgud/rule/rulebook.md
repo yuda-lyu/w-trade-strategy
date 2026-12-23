@@ -141,7 +141,7 @@
   - **規則**:nm 探測、寫出序列、index 側校正之指標一律自**資料起點**以 K 線計算;nm 期間(`meta.nmPeriod`;含頭含尾;`null` 為全部)只用於篩選各期之 `vs`(`inWin`),之後才進統計(`dataConvert` 之攤平／期別統計、`dataCalibrate` 之形狀分布)。**不得**以切到期間後之 K 線重算指標(累積量類之值依起點、各指標於期間首缺暖機段 ⇒ 常數與寫出之序列不相稱)。
   - 因此寫出序列於 nm 期間內依 `nmStat` 之定義即中心 0、尺度 1(`'key'` 看同一輸出欄各期別合併之母體,`'period'` 看 `byPeriod` 收入之各期別);尺度不可用者依 TS-30 退回。
   - **校正只餵至期間之末**(`upToWinEnd`):因果指標於期間內之值與餵全部者逐值相同(省逐點搜尋之計算),且校正不讀期間後之數據。指標(含 `opt.calcs`)須為因果者(README 已註)。
-  - **探測與寫出共用一次計算**:每定義以 `shareCalc` 包裝,鍵為 (`optMethod` 物件, `keyIn`);**不得**以內容(JSON)或 method 名為鍵(含函數值之選項、同一 method 多項目、多 `keyIn` 須各自計算)。`methodsRaw` 之 `optMethod` 即交給兩次 `dataConvert` 之物件(`withIv` 只套一次)。
+  - **探測與寫出共用一次計算**:每定義以 `shareCalc` 包裝,鍵為 (`withIv` 掛於 `optMethod` 之不可列舉 Symbol 鍵 `KEY_SHARE` 之值, `keyIn`);不得以 `optMethod` 物件本身為鍵(`w-data-trade` 1.0.110 起 `dataConvert` 交給 calc 者為每次呼叫新建之快照,只保留各鍵);**不得**以內容(JSON)或 method 名為鍵(含函數值之選項、同一 method 多項目、多 `keyIn` 須各自計算)。`methodsRaw` 之 `optMethod` 即交給兩次 `dataConvert` 之物件(`withIv` 只套一次)。
   - **凍結**:已凍結之 nm 與 `optMethod` 沿用(TS-12),不 `recalibrate` 時序列檔逐位元組不變;升版後新增之鍵按本口徑自算,與舊常數並存。資料起點即 nm 期間起點(含 `nmPeriod: 'all'`)者與改動前逐位元組相同(TS-30 之對拍快照守住)。nm 期間內無 K 線仍拋 `nm期間[…]內無K線數據`。
   - 盤點:`git grep -nE "sliceByPeriod|inWin|upToWinEnd|shareCalc" -- src`;`git grep -nE "dataConvert\(|dataCalibrate\(" -- src`(呼叫站點全集 3 處,皆在 `buildParams.mjs`:校正〔`inWin` + `upToWinEnd`〕、nm 探測〔整段序列 + `mapKp(kpDef, inWin)`〕、寫出〔整段序列 + `kpDef`,不取窗〕)。
   - 測試:`unit-buildParams`〈nm之統計窗〉(nm 期間不自資料起點:前提之鑑別力、4 種 `nmScope`／`nmStat` 組合之凍結值〔另寫之暴力統計為 oracle〕與寫出序列於期間內中心 0 尺度 1、內建指標同、舊口徑值之凍結根沿用／穩態逐位元組不變／`recalibrate`、凍結根加定義、期間內無 K 線、定義內多項目與多 `keyIn` 不混淆、index 側校正之結果與分數等於 oracle 且餵入範圍);變異(2026-11-28):切片重算、不取窗、單側界、不含端點、校正改舊口徑／不取窗／餵全部／任一側改切片、共用計算之鍵三種錯法、凍結重算、拿掉空期間檢查共 16 項皆轉紅;「不共用計算」1 項存活(結果等價,只多算一次)。

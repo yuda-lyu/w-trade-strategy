@@ -1930,6 +1930,31 @@ describe('buildParams', function() {
             assert.ok((await rawIn(ohlc.slice(I1, I2 + 1), 'R', null)).p120.length < 200, '舊口徑之長期別缺窗首之暖機段')
         })
 
+        it('nm探測與寫出共用一次計算: 每份(選項, keyIn)之自訂method恰呼叫一次; 同名method之兩份選項(內容相同者亦然)各自計算; 自訂method見不到識別鍵', async function() {
+            let { c } = await mkRoot('win-share')
+            let calls = []
+            let calc = async (arr, keyIn, om) => {
+                calls.push({ keyIn, tag: om.tag, n: arr.length, syms: Object.getOwnPropertySymbols(om).length })
+                return [{ period: 'p1', len: 1, vs: arr.map((v, i) => ({ time: v.time, C: i, D: -i, E: i * 2 })) }]
+            }
+            let def = {
+                id: 'price_ohlc_shr',
+                cointpe: 'price',
+                keyKind: 'ohlc',
+                fields: ['Close', 'High'],
+                keysIn: ['Close', 'High'],
+                methods: [
+                    { method: 'shr', optMethod: { tag: 'a' }, deals: [{ keyOut: 'C' }] },
+                    { method: 'shr', optMethod: { tag: 'a' }, deals: [{ keyOut: 'D' }] },
+                    { method: 'shr', optMethod: { tag: 'b' }, deals: [{ keyOut: 'E' }] },
+                ]
+            }
+            await buildParams(c, { defs: [def], calcs: { shr: calc } })
+            let got = calls.map((v) => `${v.keyIn}:${v.tag}`).sort()
+            assert.deepStrictEqual(got, ['Close:a', 'Close:a', 'Close:b', 'High:a', 'High:a', 'High:b'])
+            assert.ok(calls.every((v) => v.n === N && v.syms === 0), JSON.stringify(calls))
+        })
+
         for (let nmScope of ['key', 'period']) {
             for (let nmStat of ['meanStd', 'medianIqr']) {
                 it(`${nmScope} + ${nmStat}: nm = 全部K線之原值於nm期間(含頭含尾)內之統計; 寫出之序列以全部K線計算, 於期間內依${nmStat}之定義中心0、尺度1`, async function() {
