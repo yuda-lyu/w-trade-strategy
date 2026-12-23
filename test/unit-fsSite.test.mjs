@@ -41,6 +41,16 @@ let rmLink = (link) => {
 }
 
 //withKill, 暫換process.kill(isPidAlive於呼叫時才讀它); code為探測時拋出之錯誤碼, null為探測成功(行程存在)
+//badCodeErrs, 取不到錯誤碼之錯誤(code之存取器拋錯、code為物件): 訊息須以unknown代之, 不得因讀取code而拋出他錯或把物件內容帶入
+let badCodeErrs = [
+    ['存取器拋錯', () => Object.defineProperty(new Error('native SECRET'), 'code', {
+        get: () => {
+            throw new Error('getter SECRET')
+        },
+    })],
+    ['code為物件', () => Object.assign(new Error('native SECRET'), { code: { toString: () => 'SECRET' } })],
+]
+
 //renameFails, 使fs.renameSync對符合isTarget(來源, 目標)者恆拋帶錯誤碼之Error(訊息含路徑與native字樣, 供驗訊息不外洩), 其餘改名照常; 回傳目標之改名嘗試次數n與fn拋出之錯誤err(未拋為null)
 let renameFails = (isTarget, code, fn) => {
     let rn = fs.renameSync
@@ -165,6 +175,7 @@ describe('fsSite(檔案系統類站點改用wsemi既有函數)', function() {
                 [() => null, 'unknown'],
                 [() => '', 'unknown'],
                 [() => 5, 'unknown'],
+                ...badCodeErrs.map(([name, errOf]) => [thrower(errOf()), 'unknown']),
             ]
             for (let [realpath, code] of cases) {
                 assert.throws(() => canonOf('whatever', { realpath }), (e) => e.message === msg(code) && !e.message.includes('secret') && !e.message.includes('native'), code)
@@ -309,6 +320,60 @@ describe('fsSite(檔案系統類站點改用wsemi既有函數)', function() {
                 assert.strictEqual(n, nWant, `${code} 改名之嘗試次數`)
                 assert.deepStrictEqual(leftovers(fd), [], code)
             }
+        })
+
+        it('TS-45 錯誤碼取不到者(code之存取器拋錯、code為物件)之改名覆蓋失敗: 固定訊息以unknown代之, 不外漏原生訊息; 保護檔與暫存檔皆不留', function() {
+            for (let [name, errOf] of badCodeErrs) {
+                let fd = newFd('lock-badcode')
+                fs.writeFileSync(lockOf(fd), JSON.stringify({ pid: 4242, token: 'stale', at: 'x' }), 'utf8')
+                let rn = fs.renameSync
+                fs.renameSync = () => {
+                    throw errOf()
+                }
+                try {
+                    assert.throws(() => withKill('ESRCH', () => acquireRecomputeLock(fd)), (e) => e.message === 'invalid fdReport: must allow replacing the lock file recompute.lock (unknown)', name)
+                }
+                finally {
+                    fs.renameSync = rn
+                }
+                assert.deepStrictEqual(leftovers(fd), [], name)
+            }
+        })
+
+        it('TS-45 建不出鎖檔(寫入暫存檔失敗、建立鎖檔失敗而非已存在、建不出保護檔): 以固定訊息拋出(只帶錯誤碼, 不含路徑與原生訊息; 原本拋原生錯誤), 不留鎖檔、保護檔與暫存檔', function() {
+            this.timeout(30000)
+            let errOf = (code) => () => Object.assign(new Error(`${code}: native message with path SECRET`), { code })
+            let msgOf = (code) => `invalid fdReport: must allow creating the lock file recompute.lock (${code})`
+            //failAt, 使fs之指定方法對符合hit(目標)者恆拋err, 執行取鎖
+            let failAt = (method, argIdx, hit, mkErr, fd) => {
+                let f = fs[method]
+                fs[method] = (...a) => {
+                    if (hit(path.basename(String(a[argIdx])))) {
+                        throw mkErr()
+                    }
+                    return f(...a)
+                }
+                try {
+                    return withKill('ESRCH', () => acquireRecomputeLock(fd))
+                }
+                finally {
+                    fs[method] = f
+                }
+            }
+            let isTmp = (v) => v.startsWith('recompute.lock.') && v.endsWith('.tmp')
+            let errs = [...['EACCES', 'ENOSPC', 'EPERM'].map((code) => [code, errOf(code)]), ...badCodeErrs.map(([name, mk]) => ['unknown', mk])]
+            for (let [code, mkErr] of errs) {
+                let fd = newFd('lock-create')
+                assert.throws(() => failAt('writeFileSync', 0, isTmp, mkErr, fd), (e) => e.message === msgOf(code), `暫存檔 ${code}`)
+                assert.throws(() => failAt('linkSync', 1, (v) => v === 'recompute.lock', mkErr, fd), (e) => e.message === msgOf(code), `鎖檔 ${code}`)
+                assert.deepStrictEqual(fs.readdirSync(fd), [], code)
+            }
+            let fd = newFd('lock-create-guard')
+            let raw = JSON.stringify({ pid: 4242, token: 'stale', at: 'x' })
+            fs.writeFileSync(lockOf(fd), raw, 'utf8')
+            assert.throws(() => failAt('linkSync', 1, (v) => v === 'recompute.lock.takeover', errOf('ENOSPC'), fd), (e) => e.message === msgOf('ENOSPC'))
+            assert.deepStrictEqual(fs.readdirSync(fd), ['recompute.lock'])
+            assert.strictEqual(fs.readFileSync(lockOf(fd), 'utf8'), raw) //殘留鎖不動
         })
     })
 

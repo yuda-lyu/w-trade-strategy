@@ -1,5 +1,6 @@
 import os from 'os'
 import { Worker } from 'worker_threads'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 
 
 //本檔抽自w-package-tools/src/parfor.mjs(同作者, MIT), 以免執行期依賴開發工具套件
@@ -18,9 +19,9 @@ import { Worker } from 'worker_threads'
  *
  * @function
  * @param {String|URL} fpWorker 輸入worker entry之file URL(建議new URL('./xxx_worker.mjs', import.meta.url))或絕對路徑字串
- * @param {Array} jobs 輸入工作陣列，每個job經postMessage結構化複製傳入worker
- * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {Integer} [opt.takeLimit=os.availableParallelism()-1] 輸入同時worker數正整數，至少1
+ * @param {Array} jobs 輸入工作陣列，每個job經postMessage結構化複製傳入worker；非陣列(含類陣列物件、字串、TypedArray)即reject `invalid jobs: must be an array`
+ * @param {Object} [opt={}] 輸入設定物件，預設{}；給了而非一般物件(null、陣列、函數、字串、數字、類別實例等)者一律視為未給，各鍵取預設
+ * @param {Integer} [opt.takeLimit=os.availableParallelism()-1] 輸入同時worker數正整數，至少1；非正整數者取預設
  * @param {*} [opt.initData] 輸入經workerData一次性注入每個worker的共享唯讀資料
  * @param {Function} [opt.cb=null] 輸入每個job完成即時回呼函數cb(r, k)，job失敗時r為undefined
  * @param {Boolean} [opt.returnResult=false] 輸入是否回傳results陣列布林值
@@ -32,10 +33,19 @@ import { Worker } from 'worker_threads'
  */
 async function parfor(fpWorker, jobs, opt = {}) {
 
-    let takeLimit = Number.isInteger(opt.takeLimit) && opt.takeLimit > 0 ? opt.takeLimit : Math.max(os.availableParallelism() - 1, 1)
-    let initData = opt.initData
-    let cb = typeof opt.cb === 'function' ? opt.cb : null
-    let returnResult = opt.returnResult === true
+    //check, 非陣列者長度不明: 起0個worker即永不落定
+    if (!Array.isArray(jobs)) {
+        throw new Error('invalid jobs: must be an array')
+    }
+
+    //opt, 非一般物件視為未給; 各鍵只讀一次
+    let rd = getOptReader('w-trade-strategy parfor', opt)
+    let vTakeLimit = rd.read('takeLimit')
+    let takeLimit = Number.isInteger(vTakeLimit) && vTakeLimit > 0 ? vTakeLimit : Math.max(os.availableParallelism() - 1, 1)
+    let initData = rd.read('initData')
+    let vCb = rd.read('cb')
+    let cb = typeof vCb === 'function' ? vCb : null
+    let returnResult = rd.read('returnResult') === true
 
     let n = jobs.length
     if (n === 0) {

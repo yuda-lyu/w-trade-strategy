@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
+import codeOf from '../util/errCode.mjs'
 
 
 //DEPS, 預設之檔案系統操作(測試可逐項替換以驗各判定法之分支)
@@ -41,7 +42,7 @@ let canonOf = (p, deps = {}) => {
         real = d.realpath(maskNul(path.resolve(p))) //NUL代換後再解析: fsRealPath對含NUL之路徑回null, 而原本之行為為當作不存在之名稱(見unit-pathGuard之NUL案)
     }
     catch (err) {
-        code = (err && err.code) || 'unknown'
+        code = codeOf(err)
     }
     if (typeof real !== 'string' || real === '') {
         throw new Error(`無法取得資料夾之實體路徑(${code}), 無法確認與原策略庫之關係, 不執行重算`) //只帶錯誤碼(Node原生訊息含路徑)

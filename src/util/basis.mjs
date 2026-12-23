@@ -9,11 +9,11 @@ import cint from 'wsemi/src/cint.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import delay from 'wsemi/src/delay.mjs'
-import genTmpFilePath from 'wsemi/src/genTmpFilePath.mjs'
-import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import { getOffsets } from 'w-dwdata-binance/src/intervals.mjs'
 import { INTERVAL_SEC_DEFAULT, rawPlanOf } from '../cfg.mjs'
 import { ensureFolder } from './fsx.mjs'
+import codeOf from './errCode.mjs'
+import { readRaw, replaceAtomic, newHolder, tryAcquire, isHeld, release } from './fileLock.mjs'
 import pathOptOf, { chkPathStr } from './chkPath.mjs'
 
 
@@ -49,15 +49,12 @@ let FIELDS = [
 ]
 
 /**
- * 寫入標記時之互斥檔(meta/basis.json.lock)之時限(毫秒): staleMs為逾此未更新即視為殘留而移除(臨界區只有讀寫一個小檔, 遠短於此);
- * waitMs為等候上限, 須大於staleMs(持鎖行程被強制結束而遺留之互斥檔於等候中即被清除, 不致整體失敗); stepMs為重試間隔; 測試可暫改其值(用畢還原)
+ * 寫入標記時之互斥檔(meta/basis.json.lock)之時限(毫秒): staleMs為逾此未更新、且所記之行程已不存在(未記pid者只依時間)即視為殘留而接手, 接手用之保護檔同此判定;
+ * waitMs為等候上限, 須大於staleMs(持鎖行程被強制結束而遺留之互斥檔於等候中即被接手, 不致整體失敗); stepMs為重試間隔; 測試可暫改其值(用畢還原)
  *
  * @type {Object}
  */
 let BASIS_GUARD = { staleMs: 30000, waitMs: 35000, stepMs: 25 }
-
-//BUSY_CODES, 建立或移除互斥檔時視為「占用中」而重試之錯誤碼(Windows 上檔案刪除進行中常見 EPERM、EBUSY)
-let BUSY_CODES = ['EEXIST', 'EPERM', 'EBUSY', 'EACCES']
 
 //MSG_SOLVE_HINT, 求解口徑不同之復原途徑(策略庫尚無任何策略檔時)
 let MSG_SOLVE_HINT = 'with an empty strategy library, set solve to null in meta/basis.json, or use a new work root'
@@ -183,21 +180,15 @@ let markerOf = (want) => {
  * let mk = readBasis(cfg)
  */
 let readBasis = (cfg) => {
-    let fp = fpBasisOf(cfg)
     let raw = null
-    for (let k = 0; raw === null; k++) {
-        try {
-            raw = fs.readFileSync(fp, 'utf8')
-        }
-        catch (err) {
-            if (err.code === 'ENOENT') {
-                return null
-            }
-            if (k >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
-                throw new Error(`invalid cfg.root: must allow reading meta/basis.json (${codeOf(err)})`) //只帶錯誤碼, 不外漏原生訊息與路徑
-            }
-            sleepMs(10 * (k + 1)) //寫入為暫存檔改名覆蓋, Windows上讀取端於改名瞬間可能遇暫時性EPERM、EBUSY, 短暫重試
-        }
+    try {
+        raw = readRaw(fpBasisOf(cfg))
+    }
+    catch (err) {
+        throw new Error(`invalid cfg.root: must allow reading meta/basis.json (${codeOf(err)})`) //只帶錯誤碼, 不外漏原生訊息與路徑
+    }
+    if (raw === null) {
+        return null
     }
     let mk = null
     try {
@@ -363,102 +354,45 @@ let basisPendingOf = (cfg, optSolve) => {
 }
 
 
-//sleepMs, 同步等待(wsemi delay之同步模式; 臨界區之互斥檔被占用時短暫重試)
-let sleepMs = (ms) => delay(ms, { useSync: true })
-
-//tmpOf, 同資料夾之暫存檔路徑(wsemi之genTmpFilePath: <檔名>.<pid>.<8碼英數>.tmp; 前綴逾150位元組時由其截斷, 標記檔名遠短於此)
-let tmpOf = (fp) => genTmpFilePath('tmp', { prefix: `${path.basename(fp)}.`, fd: path.dirname(fp) })
-
-//codeOf, 錯誤碼(只取錯誤碼, 不外漏原生訊息與路徑)
-let codeOf = (err) => String((err && err.code) || 'unknown')
-
-//rmQuiet, 移除檔案, 失敗不拋(回傳是否成功)
-let rmQuiet = (fp) => {
-    try {
-        fs.rmSync(fp, { force: true })
-        return true
-    }
-    catch (err) {
-        return false
-    }
-}
-
-//createExcl, 內容先寫入暫存檔再以linkSync建立目標(已存在或占用中〔BUSY_CODES〕即回false), 目標一出現即有完整內容; 其餘錯誤以固定訊息拋出(只帶錯誤碼)
-let createExcl = (fp, content) => {
-    let tmp = tmpOf(fp)
-    try {
-        fs.writeFileSync(tmp, content, 'utf8')
-    }
-    catch (err) {
-        rmQuiet(tmp)
-        throw new Error(`invalid cfg.root: must allow creating meta/basis.json.lock (${codeOf(err)})`)
-    }
-    try {
-        fs.linkSync(tmp, fp)
-        return true
-    }
-    catch (err) {
-        if (BUSY_CODES.includes(err.code)) {
-            return false
-        }
-        throw new Error(`invalid cfg.root: must allow creating meta/basis.json.lock (${codeOf(err)})`)
-    }
-    finally {
-        rmQuiet(tmp)
-    }
-}
-
-//replaceFile, 內容先寫入暫存檔再以wsemi之fsRenameFileSafe改名覆蓋(讀者不會讀到寫一半之內容; Windows上目標被他行程短暫開啟時重試至多5次, 第n次重試前等50*n毫秒; 目標為資料夾或連結者拒絕, 錯誤碼記unknown)
+//replaceFile, 以暫存檔改名覆蓋寫入標記(見fileLock.mjs之replaceAtomic; 讀者不會讀到寫一半之內容), 失敗以固定訊息拋出(只帶錯誤碼)
 let replaceFile = (fp, content) => {
-    let tmp = tmpOf(fp)
-    try {
-        fs.writeFileSync(tmp, content, 'utf8')
-    }
-    catch (err) {
-        rmQuiet(tmp)
+    let { ok, err } = replaceAtomic(fp, content)
+    if (!ok) {
         throw new Error(`invalid cfg.root: must allow writing meta/basis.json (${codeOf(err)})`)
     }
-    try {
-        let r = fsRenameFileSafe(tmp, fp, { overwrite: true, retries: 5 })
-        if (r.error !== undefined) {
-            let err = r.error
-            throw new Error(`invalid cfg.root: must allow writing meta/basis.json (${codeOf(err)})`)
-        }
-    }
-    finally {
-        rmQuiet(tmp)
-    }
 }
 
-//withGuard, 以互斥檔(<標記>.lock, 原子建立)保護「重讀 → 比對 → 寫入」: 占用中則每BASIS_GUARD.stepMs重試, 逾BASIS_GUARD.staleMs未更新者視為殘留而移除(移除失敗亦視為占用而續等),
-//  等候逾BASIS_GUARD.waitMs(大於staleMs)即以固定訊息拋出; 用畢移除(失敗時重試數次, 仍失敗者留待殘留判定)
+//busyError, 互斥檔為他行程所持有之錯誤(等候逾時, 或寫入前發現已非自己所持有)
+let busyError = () => new Error(`invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later`)
+
+//withGuard, 以互斥檔(<標記>.lock; 取放與殘留之接手見fileLock.mjs)保護「重讀 → 比對 → 寫入」: 占用中(含他行程正接手殘留)則每BASIS_GUARD.stepMs重試,
+//  等候逾BASIS_GUARD.waitMs(大於staleMs)即以固定訊息拋出; fn之引數為assertHeld(寫入前呼叫: 互斥檔已非自己者或讀不到即以同一訊息拋出, 不寫入); 用畢只刪自己之互斥檔
 let withGuard = (fp, fn) => {
     let fg = `${fp}.lock`
+    let { token, content } = newHolder()
     let t0 = Date.now()
     for (;;) {
-        if (createExcl(fg, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))) {
+        let { ok, kind, err } = tryAcquire(fg, content, { deadMs: BASIS_GUARD.staleMs, unknownMs: BASIS_GUARD.staleMs, stepMs: BASIS_GUARD.stepMs })
+        if (ok) {
             break
         }
-        let mt = null
-        try {
-            mt = fs.statSync(fg).mtimeMs
-        }
-        catch (err) {}
-        if (mt !== null && Date.now() - mt > BASIS_GUARD.staleMs && rmQuiet(fg)) {
-            continue
+        if (kind === 'error') {
+            throw new Error(`invalid cfg.root: must allow creating meta/basis.json.lock (${codeOf(err)})`)
         }
         if (Date.now() - t0 > BASIS_GUARD.waitMs) {
-            throw new Error(`invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later`)
+            throw busyError()
         }
-        sleepMs(BASIS_GUARD.stepMs)
+        delay(BASIS_GUARD.stepMs, { useSync: true })
     }
     try {
-        return fn()
+        return fn(() => {
+            if (!isHeld(fg, token)) {
+                throw busyError()
+            }
+        })
     }
     finally {
-        for (let k = 0; k < 5 && !rmQuiet(fg); k++) {
-            sleepMs(BASIS_GUARD.stepMs)
-        }
+        release(fg, token, BASIS_GUARD.stepMs)
     }
 }
 
@@ -468,7 +402,8 @@ let withGuard = (fp, fn) => {
  *
  * marker為null或undefined時不做任何事；標記不存在即寫入marker；已存在時逐欄比對(同checkBasis，不同即throw)，相同而marker另有solve、標記尚無solve者補記solve，其餘不寫；
  * 穩態(標記已存在且一致、無須寫入)時先無鎖讀取比對即返回，不取互斥檔；須寫入時才於互斥檔(meta/basis.json.lock，原子建立，用畢即刪；時限見BASIS_GUARD)內「重讀 → 比對 → 寫入」，寫入先寫暫存檔再改名，
- * 故中止後同設定再跑不被拒、兩個求解器(或求解與普測)交錯時後到者即throw而不混存兩種口徑；互斥檔被占用時等候(同口徑並行者等候後比對通過或寫入)，逾時即throw `invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later`(建立互斥檔或寫入標記失敗者throw `invalid cfg.root: must allow creating meta/basis.json.lock (<錯誤碼>)`、`invalid cfg.root: must allow writing meta/basis.json (<錯誤碼>)`，只帶錯誤碼，不帶路徑與原生訊息)
+ * 故中止後同設定再跑不被拒、兩個求解器(或求解與普測)交錯時後到者即throw而不混存兩種口徑；互斥檔記有持有者之pid與token，持有之行程仍存在者不論多久皆不接手，已不存在(或未記pid)且逾30秒未更新者視為殘留，由等候者中之一方接手(所記pid等於本行程而非本行程所建者視為已不存在；釋放時重試用盡仍刪不掉者改寫為已釋放，任何行程與執行緒下次取用時直接接手；接手期間另有保護檔`meta/basis.json.lock.<識別>.takeover`，用畢即刪，當機所遺者以同一判定接手)；寫入前與釋放前皆核對互斥檔仍為自己所持有，已非自己者不寫入、不刪除；
+ * 互斥檔被占用時等候(同口徑並行者等候後比對通過或寫入)，逾35秒(或寫入前發現互斥檔已非自己所持有)即throw `invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later`；行程被強制結束而其PID已配給其他行程者、worker執行緒於寫入標記期間被終止而其行程仍在者，皆視為仍持有，確認無其他行程使用該工作根後手動刪除該檔；所記PID只在同一主機(同一容器)內有意義，同一工作根不得由多台主機或多個容器同時使用；建立互斥檔或寫入標記失敗者throw `invalid cfg.root: must allow creating meta/basis.json.lock (<錯誤碼>)`、`invalid cfg.root: must allow writing meta/basis.json (<錯誤碼>)`，只帶錯誤碼，不帶路徑與原生訊息
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
@@ -499,14 +434,16 @@ let commitBasis = (cfg, marker) => {
     catch (err) {
         throw new Error(`invalid cfg.root: must allow creating meta/basis.json.lock (${codeOf(err)})`) //meta夾建不出即無法建立互斥檔
     }
-    withGuard(fp, () => {
+    withGuard(fp, (assertHeld) => {
         let mk = readBasis(cfg)
         if (mk === null) {
+            assertHeld()
             replaceFile(fp, JSON.stringify(marker, null, 2))
             return
         }
         compareBasis(mk, marker, ws !== null)
         if (ws !== null && valOf(mk, 'solve') === null) {
+            assertHeld()
             replaceFile(fp, JSON.stringify({ ...mk, solve: ws }, null, 2))
         }
     })

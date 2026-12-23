@@ -1,11 +1,15 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import { spawn } from 'child_process'
+import { fileURLToPath } from 'url'
 import { Worker } from 'worker_threads'
 import createPipeline from '../src/createPipeline.mjs'
 import normalizeCfg from '../src/cfg.mjs'
+import { newHolder } from '../src/util/fileLock.mjs'
 import { BASIS_FILE, BASIS_GUARD, fpBasisOf, basisOf, readBasis, checkBasis, basisPendingOf, commitBasis } from '../src/util/basis.mjs'
 import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
+import startLiveProc from './tools/liveProc.mjs'
 
 
 //規格來源: 規則帳本TS-22與README之〈2. 設定〉 —— 舊語意之工作根誤用新版之防呆
@@ -64,6 +68,89 @@ let withGuardScale = async (scale, fn) => {
     }
 }
 
+//lockOf, 於新工作根(只有meta夾)放入互斥檔: 內容為content, 修改時刻為ageMs毫秒前; 回傳{c,fp,fg,fd}(設定、標記路徑、互斥檔路徑、meta夾)
+let lockOf = (name, content, ageMs) => {
+    let c = cfgDayOf(name)
+    let fp = fpBasisOf(c)
+    let fg = `${fp}.lock`
+    fs.mkdirSync(path.dirname(fp), { recursive: true })
+    putOld(fg, content, ageMs)
+    return { c, fp, fg, fd: path.dirname(fp) }
+}
+
+//putOld, 寫入檔案並把修改時刻設為ageMs毫秒前
+let putOld = (fp, content, ageMs) => {
+    let t = new Date(Date.now() - ageMs)
+    fs.writeFileSync(fp, content, 'utf8')
+    fs.utimesSync(fp, t, t)
+}
+
+//互斥檔與保護檔之內容: 所記行程仍存在(真實之他行程, 由before起、after結束)、已不存在(極大而不存在之pid)
+let rawLive = null
+let rawDead = JSON.stringify({ pid: 2147483647, token: 'other-dead', at: 'x' })
+
+//withFs, 暫換fs之同步方法(用畢還原): patch為{方法名: (原函數) => 替身}
+let withFs = (patch, fn) => {
+    let saved = Object.keys(patch).map((k) => [k, fs[k]])
+    for (let [k, f] of saved) {
+        fs[k] = patch[k](f)
+    }
+    try {
+        return fn()
+    }
+    finally {
+        for (let [k, f] of saved) {
+            fs[k] = f
+        }
+    }
+}
+
+//onTakeover, linkSync之替身: 每次建立保護檔(對殘留檔之接手)之前以(第幾次,保護檔路徑)呼叫cb
+let onTakeover = (cb) => {
+    let n = 0
+    return (link) => (from, to) => {
+        if (String(to).endsWith('.takeover')) {
+            n++
+            cb(n, to)
+        }
+        return link(from, to)
+    }
+}
+
+//runLockChild, 起一個爭用互斥檔之子行程, 回傳其所印之結果
+let runLockChild = (...args) => new Promise((resolve, reject) => {
+    let fpChild = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'basisLockChild.mjs')
+    let cp = spawn(process.execPath, [fpChild, ...args.map(String)], { windowsHide: true })
+    let out = ''
+    let err = ''
+    cp.stdout.on('data', (b) => {
+        out += b
+    })
+    cp.stderr.on('data', (b) => {
+        err += b
+    })
+    cp.on('close', (code) => {
+        if (code !== 0) {
+            reject(new Error(`child exit ${code}: ${err.slice(0, 500)}`))
+            return
+        }
+        resolve(JSON.parse(out))
+    })
+})
+
+//waitAny, 等到所列檔案之任一出現, 回傳其檔名(上限20秒)
+let waitAny = async (fps) => {
+    let t0 = Date.now()
+    for (;;) {
+        let fp = fps.find((f) => fs.existsSync(f))
+        if (fp !== undefined) {
+            return path.basename(fp)
+        }
+        assert.ok(Date.now() - t0 < 20000, `等不到${fps.map((f) => path.basename(f)).join('、')}`)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+}
+
 let mkPl = (name, ov = {}) => {
     let day = ov.interval === '1day' || ov.interval === undefined
     let { cfg } = cfgOf(fdTmp, 400, { root: path.resolve(fdTmp, name), interval: '1day', stepMs: DAY, ...(day ? {} : { stepMs: 4 * 3600 * 1000 }), ...ov })
@@ -73,7 +160,15 @@ let mkPl = (name, ov = {}) => {
 
 describe('basis(工作根之口徑標記)', function() {
 
-    after(function() {
+    let live = null
+
+    before(async function() {
+        live = await startLiveProc()
+        rawLive = JSON.stringify({ pid: live.pid, token: 'other-live', at: 'x' })
+    })
+
+    after(async function() {
+        await live.stop()
         fs.rmSync(fdTmp, { recursive: true, force: true })
     })
 
@@ -628,6 +723,540 @@ describe('basis(工作根之口徑標記)', function() {
             fs.readFileSync = rf
         }
         assert.deepStrictEqual(readBasis(c), mkDay())
+    })
+
+    //以下各案: 互斥檔之持有者識別、存活判定與殘留之接手(規則帳本TS-22: 兩個行程不得同時持有)
+
+    it('commitBasis之互斥檔: 所記pid等於本行程而未記hr0者(先前版本所建), 檔案早於本行程啟動時刻(逾2秒之餘裕)即為前一個同pid之行程所遺而接手(仍須逾殘留判定); 只早於啟動時刻1秒(餘裕之內)與啟動之後者視為仍持有, 逾等候上限即throw且不動該檔', async function() {
+        this.timeout(30000)
+        let rawSelf = JSON.stringify({ pid: process.pid, token: 'prev-self', at: 'x' })
+        let up = () => process.uptime() * 1000 //本行程啟動至今之毫秒數: 修改時刻為ageMs毫秒前者, ageMs大於up()即早於啟動時刻
+        await withGuardScale({ staleMs: 1, waitMs: 300 }, () => {
+            let a = lockOf('self1', rawSelf, up() + 4000)
+            commitBasis(a.c, mkDay())
+            assert.deepStrictEqual(readBasis(a.c), mkDay())
+            assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+            for (let [name, ageMs] of [['self2', up() + 1000], ['self3', up() / 2]]) {
+                let b = lockOf(name, rawSelf, ageMs)
+                assert.throws(() => commitBasis(b.c, mkDay()), (e) => e.message === MSG_BUSY, name)
+                assert.strictEqual(fs.readFileSync(b.fg, 'utf8'), rawSelf, name)
+                assert.deepStrictEqual(fs.readdirSync(b.fd), [path.basename(b.fg)], name)
+            }
+        })
+        let ageMs = up() + 4000
+        await withGuardScale({ staleMs: ageMs + 600, waitMs: 10000 }, () => {
+            let a = lockOf('self4', rawSelf, ageMs)
+            let t0 = Date.now()
+            commitBasis(a.c, mkDay())
+            assert.ok(Date.now() - t0 >= 400, `${Date.now() - t0}`) //所記行程視為已不存在者, 同樣須逾staleMs才接手
+            assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+        })
+    })
+
+    it('commitBasis之互斥檔: 所記pid等於本行程而hr0不同者為前一個同pid之行程所遺, 不論檔案修改時刻多新皆接手(仍須逾殘留判定); hr0相同者為本行程所持有, 檔案修改時刻再舊亦不接手', async function() {
+        this.timeout(30000)
+        let hr0 = JSON.parse(newHolder().content).hr0
+        let rawOf = (h) => JSON.stringify({ pid: process.pid, token: 'prev-self', hr0: h, at: 'x' })
+        await withGuardScale({ staleMs: 1, waitMs: 300 }, () => {
+            for (let d of [-60000, -25, 25]) { //前一行程於結束後25毫秒即以同pid重起亦可分辨
+                let a = lockOf(`hr-prev${d}`, rawOf(hr0 + d), 0)
+                commitBasis(a.c, mkDay())
+                assert.deepStrictEqual(readBasis(a.c), mkDay(), `${d}`)
+                assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE], `${d}`)
+            }
+            let b = lockOf('hr-self', rawOf(hr0 + 1), 3600000) //檔案伺服器時鐘落後1小時
+            assert.throws(() => commitBasis(b.c, mkDay()), (e) => e.message === MSG_BUSY)
+            assert.strictEqual(fs.readFileSync(b.fg, 'utf8'), rawOf(hr0 + 1))
+        })
+    })
+
+    it('釋放互斥檔重試約1秒仍刪不掉者: 不拋錯, 內容改寫為已釋放, 其他執行緒下次取用即直接接手(不等殘留判定)', async function() {
+        this.timeout(30000)
+        let solve = { thsCond: null, levelNumTradeBounds: [1, 3] }
+        let a = lockOf('left-mark', '{}', 0)
+        fs.rmSync(a.fg)
+        let t0 = performance.now()
+        withFs({
+            rmSync: (rm) => (p, ...x) => {
+                if (p === a.fg) {
+                    throw Object.assign(new Error('native'), { code: 'EBUSY' })
+                }
+                return rm(p, ...x)
+            },
+        }, () => commitBasis(a.c, mkDay()))
+        let ms = performance.now() - t0
+        assert.ok(ms >= 900 && ms < 5000, `${ms}`)
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(a.fg, 'utf8')), { released: true })
+        assert.strictEqual(fs.statSync(a.fg).mtimeMs, 0)
+        let wk = new Worker('const { workerData: w } = require(\'worker_threads\'); import(w.url).then((m) => m.commitBasis({ fds: { meta: w.fd } }, w.marker))', { eval: true, workerData: { fd: a.fd, marker: mkDay(solve), url: new URL('../src/util/basis.mjs', import.meta.url).href } })
+        let t1 = performance.now()
+        await new Promise((resolve, reject) => {
+            wk.once('exit', resolve)
+            wk.once('error', reject)
+        })
+        assert.ok(performance.now() - t1 < 15000) //BASIS_GUARD.staleMs為預設30秒: 等殘留判定者不會這麼快
+        assert.deepStrictEqual(readBasis(a.c), mkDay(solve))
+        assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+    })
+
+    it('釋放互斥檔時刪不掉且內容亦改不了者(被獨占開啟): 占用解除後於背景自行刪除, 不須再取用; 不阻止行程結束', async function() {
+        this.timeout(30000)
+        let a = lockOf('left-later', '{}', 0)
+        fs.rmSync(a.fg)
+        let busy = (fn) => (p, ...x) => {
+            if (p === a.fg) {
+                throw Object.assign(new Error('native'), { code: 'EBUSY' })
+            }
+            return fn(p, ...x)
+        }
+        let raw = ''
+        withFs({ rmSync: busy, openSync: busy }, () => {
+            commitBasis(a.c, mkDay())
+            raw = fs.readFileSync(a.fg, 'utf8')
+        })
+        assert.strictEqual(JSON.parse(raw).pid, process.pid) //前提: 已遺留自己之互斥檔且內容未變
+        let t0 = performance.now()
+        while (fs.existsSync(a.fg) && performance.now() - t0 < 15000) {
+            await new Promise((resolve) => setTimeout(resolve, 50))
+        }
+        assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+    })
+
+    it('釋放互斥檔時刪不掉且內容亦改不了而遺留者: 不拋錯, 同一執行緒下次取用而內容仍為自己所遺者直接接手(不等殘留判定, 不被自己擋住); 其間已換成他者之內容者不接手; 接手用之保護檔釋放失敗者亦於下次移除', async function() {
+        this.timeout(30000)
+        let solve = { thsCond: null, levelNumTradeBounds: [1, 3] }
+        //commitLeft, 寫入標記而刪除符合hit之檔恆失敗(他行程持續開啟), 回傳刪除之嘗試次數
+        let commitLeft = (c, hit) => {
+            let n = 0
+            withFs({
+                rmSync: (rm) => (p, ...x) => {
+                    if (hit(String(p))) {
+                        n++
+                        throw Object.assign(new Error('native'), { code: 'EBUSY' })
+                    }
+                    return rm(p, ...x)
+                },
+                openSync: (op) => (p, ...x) => {
+                    if (hit(String(p))) {
+                        throw Object.assign(new Error('native'), { code: 'EBUSY' })
+                    }
+                    return op(p, ...x)
+                },
+            }, () => commitBasis(c, mkDay()))
+            return n
+        }
+        await withGuardScale({ stepMs: 1, waitMs: 5000 }, () => { //staleMs維持預設30秒: 剛遺留者依時間不為殘留
+            let a = lockOf('left1', '{}', 0)
+            fs.rmSync(a.fg)
+            assert.ok(commitLeft(a.c, (p) => p === a.fg) > 1)
+            assert.deepStrictEqual(readBasis(a.c), mkDay())
+            assert.strictEqual(JSON.parse(fs.readFileSync(a.fg, 'utf8')).pid, process.pid) //前提: 已遺留自己之互斥檔
+            commitBasis(a.c, mkDay(solve)) //補記solve須再取互斥檔
+            assert.deepStrictEqual(readBasis(a.c), mkDay(solve))
+            assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+            //接手用之保護檔釋放失敗
+            let d = lockOf('left3', rawDead, 60000)
+            assert.ok(commitLeft(d.c, (p) => p.endsWith('.takeover')) > 1)
+            assert.strictEqual(fs.readdirSync(d.fd).filter((f) => f.endsWith('.takeover')).length, 1, '前提: 已遺留自己之保護檔')
+            commitBasis(d.c, mkDay(solve))
+            assert.deepStrictEqual(readBasis(d.c), mkDay(solve))
+            assert.deepStrictEqual(fs.readdirSync(d.fd), [BASIS_FILE])
+        })
+        await withGuardScale({ stepMs: 1, waitMs: 300 }, () => {
+            let b = lockOf('left2', '{}', 0)
+            fs.rmSync(b.fg)
+            commitLeft(b.c, (p) => p === b.fg)
+            fs.writeFileSync(b.fg, rawLive, 'utf8')
+            assert.throws(() => commitBasis(b.c, mkDay(solve)), (e) => e.message === MSG_BUSY)
+            assert.strictEqual(fs.readFileSync(b.fg, 'utf8'), rawLive)
+            assert.deepStrictEqual(readBasis(b.c), mkDay())
+        })
+    })
+
+    it('worker執行緒於臨界區內被終止(已知限制): 互斥檔所記行程仍存在, 不論多久皆視為仍持有而throw(不誤判接手); 手動刪除該檔後照常', async function() {
+        this.timeout(30000)
+        let c = cfgDayOf('worker')
+        let fp = fpBasisOf(c)
+        let fg = `${fp}.lock`
+        let code = [
+            'const fs = require(\'fs\')',
+            'const { workerData: w, parentPort } = require(\'worker_threads\')',
+            'let read = fs.readFileSync',
+            'let n = 0',
+            'fs.readFileSync = (p, ...a) => {',
+            '    if (p === w.fp && ++n === 2) {', //臨界區內之重讀: 停住至被終止
+            '        parentPort.postMessage(\'in\')',
+            '        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)',
+            '    }',
+            '    return read(p, ...a)',
+            '}',
+            'import(w.url).then((m) => m.commitBasis({ fds: { meta: w.fdMeta } }, w.marker))',
+        ].join('\n')
+        let wk = new Worker(code, { eval: true, workerData: { fp, fdMeta: c.fds.meta, marker: mkDay(), url: new URL('../src/util/basis.mjs', import.meta.url).href } })
+        assert.strictEqual(await new Promise((resolve, reject) => {
+            wk.once('message', resolve)
+            wk.once('error', reject)
+        }), 'in')
+        await wk.terminate()
+        let raw = fs.readFileSync(fg, 'utf8')
+        assert.strictEqual(JSON.parse(raw).pid, process.pid) //前提: 互斥檔已遺留, 所記行程為本行程
+        await withGuardScale({ staleMs: 50, waitMs: 400 }, () => {
+            assert.throws(() => commitBasis(c, mkDay()), (e) => e.message === MSG_BUSY)
+        })
+        assert.strictEqual(fs.readFileSync(fg, 'utf8'), raw)
+        assert.strictEqual(fs.existsSync(fp), false)
+        fs.rmSync(fg)
+        commitBasis(c, mkDay())
+        assert.deepStrictEqual(fs.readdirSync(c.fds.meta), [BASIS_FILE])
+    })
+
+    it('commitBasis之互斥檔: 所記行程仍存在者, 逾殘留判定亦不接手 —— 他者釋放後等候者成功; 他者於持有期間寫入不同口徑者, 等候後即throw且不覆寫', async function() {
+        this.timeout(30000)
+        await withGuardScale({ staleMs: 200, waitMs: 15000 }, async () => {
+            //①另一方持有後釋放, 等候者成功: 釋放之前每次建立互斥檔皆不成功
+            let a = lockOf('live1', rawLive, 60000)
+            let nTry = 0
+            let h1 = await holder({ fg: a.fg, delayMs: 600 })
+            withFs({
+                linkSync: (link) => (from, to) => {
+                    nTry += to === a.fg ? 1 : 0
+                    return link(from, to)
+                },
+            }, () => commitBasis(a.c, mkDay()))
+            await h1.exited
+            assert.ok(nTry > 5, `${nTry}`) //確有等候(逾時接手者第2次即成功)
+            assert.deepStrictEqual(readBasis(a.c), mkDay())
+            assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+            //②他者釋放前寫入不同口徑
+            let b = lockOf('live2', rawLive, 60000)
+            let other = { ...mkDay(), timeBasis: 'span' }
+            let h2 = await holder({ fg: b.fg, fp: b.fp, marker: other, delayMs: 600 })
+            assert.throws(() => commitBasis(b.c, mkDay()), (e) => e.message === 'invalid cfg.timeBasis: must match the basis recorded in the work root (meta/basis.json)')
+            await h2.exited
+            assert.deepStrictEqual(readBasis(b.c), other)
+            assert.deepStrictEqual(fs.readdirSync(b.fd), [BASIS_FILE])
+        })
+    })
+
+    it('commitBasis之互斥檔: 所記行程仍存在而逾等候上限者即throw, 不寫標記、不動他者之互斥檔', async function() {
+        this.timeout(30000)
+        let a = lockOf('live3', rawLive, 60000)
+        await withGuardScale({ staleMs: 100, waitMs: 400 }, () => {
+            assert.throws(() => commitBasis(a.c, mkDay()), (e) => e.message === MSG_BUSY)
+        })
+        assert.strictEqual(fs.readFileSync(a.fg, 'utf8'), rawLive)
+        assert.deepStrictEqual(fs.readdirSync(a.fd), [path.basename(a.fg)])
+    })
+
+    it('commitBasis之互斥檔: 所記行程已不存在者(持鎖行程被強制結束), 新者於等候中逾殘留判定後接手, 舊者立即接手; 接手時寫入失敗者續試而非視為已持有; 接手後不留互斥檔與保護檔', async function() {
+        this.timeout(30000)
+        await withGuardScale({ staleMs: 600, waitMs: 10000 }, () => {
+            for (let [name, age, min] of [['dead1', 0, 500], ['dead2', 60000, 0]]) {
+                let a = lockOf(name, rawDead, age)
+                let t0 = Date.now()
+                commitBasis(a.c, mkDay())
+                assert.ok(Date.now() - t0 >= min, `${name} ${Date.now() - t0}`)
+                assert.deepStrictEqual(readBasis(a.c), mkDay(), name)
+                assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE], name)
+            }
+            let a = lockOf('dead3', rawDead, 60000)
+            let n = 0
+            withFs({
+                renameSync: (rename) => (from, to) => {
+                    if (to === a.fg && n++ === 0) {
+                        throw Object.assign(new Error('native'), { code: 'ENOSPC' })
+                    }
+                    return rename(from, to)
+                },
+            }, () => commitBasis(a.c, mkDay()))
+            assert.strictEqual(n, 2) //第1次接手之寫入失敗, 第2次成功
+            assert.deepStrictEqual(readBasis(a.c), mkDay())
+            assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+        })
+    })
+
+    it('殘留之接手與他者交錯: 判定當下他者已接手並持有者, 不刪除、不覆蓋其互斥檔或保護檔而續等(看過修改時刻之後、取得保護檔之後、接手殘留保護檔之時各一)', async function() {
+        this.timeout(30000)
+        await withGuardScale({ staleMs: 200, waitMs: 500 }, () => {
+            //①取得殘留檔之修改時刻後, 他者已換成新互斥檔
+            let a = lockOf('race1', rawDead, 60000)
+            let n = 0
+            withFs({
+                statSync: (stat) => (p, ...x) => {
+                    let r = stat(p, ...x)
+                    if (p === a.fg && n++ === 0) {
+                        fs.writeFileSync(a.fg, rawLive, 'utf8')
+                    }
+                    return r
+                },
+            }, () => assert.throws(() => commitBasis(a.c, mkDay()), (e) => e.message === MSG_BUSY))
+            assert.ok(n > 0, '前提: 已於判定途中換檔')
+            assert.strictEqual(fs.readFileSync(a.fg, 'utf8'), rawLive)
+            assert.deepStrictEqual(fs.readdirSync(a.fd), [path.basename(a.fg)])
+            //②判定為殘留之後、建立保護檔之前, 他者已完成接手(保護檔已釋放): 核對互斥檔已非所判定者即放棄
+            let b = lockOf('race2', rawDead, 60000)
+            let nk = 0
+            withFs({
+                linkSync: onTakeover((k) => {
+                    nk = k
+                    if (k === 1) {
+                        fs.writeFileSync(b.fg, rawLive, 'utf8')
+                    }
+                }),
+            }, () => assert.throws(() => commitBasis(b.c, mkDay()), (e) => e.message === MSG_BUSY))
+            assert.strictEqual(nk, 1, '前提: 已於建立保護檔之前換檔')
+            assert.strictEqual(fs.readFileSync(b.fg, 'utf8'), rawLive)
+            assert.deepStrictEqual(fs.readdirSync(b.fd), [path.basename(b.fg)]) //保護檔已釋放
+            //③判定保護檔為殘留之後、對其動手(接手或刪除)之前, 他者已接手該保護檔: 不得刪除他者之保護檔而自行建立(否則兩方皆持有保護檔)
+            let d = lockOf('race3', rawDead, 60000)
+            let fk = null
+            let swapped = false
+            let swap = () => {
+                if (!swapped) {
+                    fs.writeFileSync(fk, rawLive, 'utf8')
+                }
+                swapped = true
+            }
+            withFs({
+                linkSync: onTakeover((k, p) => {
+                    if (k === 1) {
+                        fk = p
+                        putOld(fk, rawDead, 60000)
+                    }
+                    else {
+                        swap()
+                    }
+                }),
+                rmSync: (rm) => (p, ...x) => {
+                    if (p === fk) {
+                        swap()
+                    }
+                    return rm(p, ...x)
+                },
+            }, () => assert.throws(() => commitBasis(d.c, mkDay()), (e) => e.message === MSG_BUSY))
+            assert.ok(swapped, '前提: 已於動手之前換檔')
+            assert.deepStrictEqual([fs.readFileSync(d.fg, 'utf8'), fs.readFileSync(fk, 'utf8')], [rawDead, rawLive])
+            assert.deepStrictEqual(fs.readdirSync(d.fd).sort(), [path.basename(d.fg), path.basename(fk)].sort())
+        })
+    })
+
+    it('接手用之保護檔已存在: 他者正接手者續等(不立即throw), 其放棄後由等候者接手; 他者持續不放者逾等候上限即throw, 互斥檔與保護檔皆不動', async function() {
+        this.timeout(30000)
+        await withGuardScale({ staleMs: 200, waitMs: 1500 }, () => {
+            let a = lockOf('keep1', rawDead, 60000)
+            let nk = 0
+            let fpKeepA = null
+            withFs({
+                linkSync: onTakeover((k, fk) => {
+                    nk = k
+                    fpKeepA = fk
+                    if (k === 1) {
+                        fs.writeFileSync(fk, rawLive, 'utf8')
+                    }
+                    if (k === 4) {
+                        fs.rmSync(fk)
+                    }
+                }),
+            }, () => commitBasis(a.c, mkDay()))
+            assert.strictEqual(nk, 4) //前3次皆因保護檔已存在而續等
+            assert.deepStrictEqual(readBasis(a.c), mkDay())
+            assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+            let b = lockOf('keep2', rawDead, 90000)
+            let fpKeep = null
+            withFs({
+                linkSync: onTakeover((k, fk) => {
+                    if (k === 1) {
+                        fpKeep = fk
+                        putOld(fk, rawLive, 60000) //所記行程仍存在: 逾殘留判定亦不接手
+                    }
+                }),
+            }, () => assert.throws(() => commitBasis(b.c, mkDay()), (e) => e.message === MSG_BUSY))
+            assert.deepStrictEqual([fs.readFileSync(b.fg, 'utf8'), fs.readFileSync(fpKeep, 'utf8')], [rawDead, rawLive])
+            assert.notStrictEqual(path.basename(fpKeepA), path.basename(fpKeep)) //保護檔之檔名依所接手之殘留檔而定(同一殘留檔只有一方能接手, 他次接手所遺者不相干)
+            assert.strictEqual(fs.existsSync(b.fp), false)
+        })
+    })
+
+    it('接手用之保護檔有時效: 接手者於持有保護檔期間當機(互斥檔與保護檔皆遺留)者, 逾殘留判定後仍可接手, 不留任何檔; 接手後才當機所遺之保護檔於下次寫入標記時移除, 他者使用中者不動', async function() {
+        this.timeout(30000)
+        await withGuardScale({ staleMs: 600, waitMs: 10000 }, () => {
+            for (let [name, age, min] of [['crash1', 60000, 0], ['crash2', 0, 500]]) {
+                let a = lockOf(name, rawDead, 60000)
+                let t0 = Date.now()
+                let left = false
+                withFs({
+                    linkSync: onTakeover((k, fk) => {
+                        if (k === 1) {
+                            putOld(fk, rawDead, age)
+                            left = true
+                        }
+                    }),
+                }, () => commitBasis(a.c, mkDay()))
+                assert.ok(left, '前提: 已放入遺留之保護檔')
+                assert.ok(Date.now() - t0 >= min, `${name} ${Date.now() - t0}`)
+                assert.deepStrictEqual(readBasis(a.c), mkDay(), name)
+                assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE], name)
+            }
+            let c = cfgDayOf('orphan')
+            let fpOf = (id) => `${fpBasisOf(c)}.lock.${id}.takeover`
+            fs.mkdirSync(c.fds.meta, { recursive: true })
+            putOld(fpOf('0123456789abcdef'), rawDead, 60000)
+            putOld(fpOf('fedcba9876543210'), rawLive, 60000)
+            commitBasis(c, mkDay())
+            assert.deepStrictEqual(fs.readdirSync(c.fds.meta).sort(), [BASIS_FILE, path.basename(fpOf('fedcba9876543210'))])
+        })
+    })
+
+    it('寫入標記前核對互斥檔仍為自己所持有: 於臨界區內已被他者取代者即throw、不寫標記, 且不刪他者之互斥檔(首次寫入與補記solve各一)', async function() {
+        this.timeout(30000)
+        let solve = { thsCond: null, levelNumTradeBounds: [1, 3] }
+        for (let [name, marker0, marker] of [['lost1', null, mkDay()], ['lost2', mkDay(), mkDay(solve)]]) {
+            let a = lockOf(name, '{}', 0)
+            fs.rmSync(a.fg)
+            if (marker0 !== null) {
+                fs.writeFileSync(a.fp, JSON.stringify(marker0), 'utf8')
+            }
+            let n = 0
+            withFs({
+                readFileSync: (read) => (p, ...x) => {
+                    if (p === a.fp && ++n === 2) { //第1次為無鎖讀取, 第2次為臨界區內之重讀
+                        let own = JSON.parse(read(a.fg, 'utf8')) //前提: 已取得互斥檔(內容含持有者之pid與token)
+                        assert.strictEqual(own.pid, process.pid)
+                        assert.match(own.token, /^[0-9a-f]{24}$/)
+                        fs.writeFileSync(a.fg, rawLive, 'utf8')
+                    }
+                    return read(p, ...x)
+                },
+            }, () => assert.throws(() => commitBasis(a.c, marker), (e) => e.message === MSG_BUSY, name))
+            assert.strictEqual(n, 2, name)
+            assert.deepStrictEqual(readBasis(a.c), marker0, name)
+            assert.strictEqual(fs.readFileSync(a.fg, 'utf8'), rawLive, name)
+        }
+    })
+
+    it('寫入標記前讀不到互斥檔(持續被他行程占用, 無法確認仍為自己所持有)者即throw、不寫標記; 占用解除後可再寫入', async function() {
+        this.timeout(30000)
+        let a = lockOf('unread', '{}', 0)
+        fs.rmSync(a.fg)
+        let n = 0
+        let nDenied = 0
+        await withGuardScale({ stepMs: 1 }, () => withFs({
+            readFileSync: (read) => (p, ...x) => {
+                n += p === a.fp ? 1 : 0
+                if (p === a.fg && n >= 2) { //第2次讀標記起(已在臨界區內)互斥檔皆讀不到
+                    nDenied++
+                    throw Object.assign(new Error('native'), { code: 'EBUSY' })
+                }
+                return read(p, ...x)
+            },
+        }, () => assert.throws(() => commitBasis(a.c, mkDay()), (e) => e.message === MSG_BUSY)))
+        assert.ok(n === 2 && nDenied > 0, '前提: 已取得互斥檔而於寫入前讀不到')
+        assert.strictEqual(fs.existsSync(a.fp), false)
+        commitBasis(a.c, mkDay())
+        assert.deepStrictEqual(readBasis(a.c), mkDay())
+        assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+    })
+
+    it('釋放互斥檔時被他行程短暫開啟而刪不掉者重試至刪除為止(持有者仍存活之互斥檔不會被接手, 留下即擋住他行程)', async function() {
+        this.timeout(30000)
+        let a = lockOf('release', '{}', 0)
+        fs.rmSync(a.fg)
+        let n = 0
+        await withGuardScale({ stepMs: 2 }, () => withFs({
+            rmSync: (rm) => (p, ...x) => {
+                if (p === a.fg && n++ < 10) {
+                    throw Object.assign(new Error('native'), { code: 'EBUSY' })
+                }
+                return rm(p, ...x)
+            },
+        }, () => commitBasis(a.c, mkDay())))
+        assert.strictEqual(n, 11)
+        assert.deepStrictEqual(readBasis(a.c), mkDay())
+        assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+    })
+
+    it('兩個行程(真實子行程): 甲於臨界區內停留逾殘留判定, 乙(不同口徑)不得進入; 甲寫入後乙即throw, 標記為甲者, 不留互斥檔', async function() {
+        this.timeout(30000)
+        let fd = path.resolve(fdTmp, 'proc-hold')
+        fs.mkdirSync(path.resolve(fd, 'meta'), { recursive: true })
+        let fpOf = (f) => path.resolve(fd, f)
+        let pmA = runLockChild('hold', fd, 'A', 'open', 300, 15000, 'y')
+        let pmB = Promise.resolve(null)
+        let seen = null
+        try {
+            await waitAny([fpOf('A.in')])
+            pmB = runLockChild('hold', fd, 'B', 'span', 300, 15000, 'n')
+            seen = await waitAny([fpOf('B.in'), fpOf('B.tried')])
+        }
+        finally {
+            fs.writeFileSync(fpOf('A.go'), '')
+        }
+        let [rA, rB] = await Promise.all([pmA, pmB])
+        assert.strictEqual(seen, 'B.tried') //甲之互斥檔已逾殘留判定, 乙多次嘗試而未進入
+        assert.deepStrictEqual(rA, { ok: true })
+        assert.deepStrictEqual(rB, { ok: false, err: 'invalid cfg.timeBasis: must match the basis recorded in the work root (meta/basis.json)' })
+        assert.strictEqual(JSON.parse(fs.readFileSync(fpOf('meta/basis.json'), 'utf8')).timeBasis, 'open')
+        assert.deepStrictEqual(fs.readdirSync(fpOf('meta')), [BASIS_FILE])
+    })
+
+    it('兩個行程(真實子行程)以不同口徑同時搶同一工作根20次(無互斥檔、遺留之互斥檔各半): 每次恰一方成功, 標記為成功者之口徑, 另一方以口徑不同被拒, 不留互斥檔與保護檔', async function() {
+        this.timeout(30000)
+        let N = 20
+        let fd = path.resolve(fdTmp, 'proc-race')
+        for (let i = 0; i < N; i++) {
+            let fdMeta = path.resolve(fd, `r${i}`, 'meta')
+            fs.mkdirSync(fdMeta, { recursive: true })
+            if (i % 2 === 1) {
+                putOld(path.resolve(fdMeta, 'basis.json.lock'), rawDead, 600000)
+            }
+        }
+        let [rA, rB] = await Promise.all([runLockChild('race', fd, 'A', 'open', 60000, 65000, N), runLockChild('race', fd, 'B', 'span', 60000, 65000, N)])
+        assert.deepStrictEqual([rA.length, rB.length], [N, N])
+        for (let i = 0; i < N; i++) {
+            let fdMeta = path.resolve(fd, `r${i}`, 'meta')
+            let win = JSON.parse(fs.readFileSync(path.resolve(fdMeta, 'basis.json'), 'utf8')).timeBasis
+            let [ok, ng] = win === 'open' ? [rA[i], rB[i]] : [rB[i], rA[i]]
+            assert.deepStrictEqual([ok, ng], [{ ok: true }, { ok: false, err: 'invalid cfg.timeBasis: must match the basis recorded in the work root (meta/basis.json)' }], `第${i}次`)
+            assert.deepStrictEqual(fs.readdirSync(fdMeta), [BASIS_FILE], `第${i}次`)
+        }
+    })
+
+    it('錯誤碼取不到者(code之存取器拋錯、code非字串、拋出者為null)以unknown代之, 不外漏原生訊息(建立互斥檔、讀取標記、寫入標記各站點)', function() {
+        this.timeout(30000)
+        let c = cfgDayOf('badcode')
+        let fp = fpBasisOf(c)
+        let errs = [
+            ['存取器拋錯', () => Object.defineProperty(new Error('native SECRET'), 'code', {
+                get: () => {
+                    throw new Error('getter SECRET')
+                },
+            })],
+            ['code為物件', () => Object.assign(new Error('native SECRET'), { code: { toString: () => 'SECRET' } })],
+            ['拋出null', () => null],
+        ]
+        let isTmp = (p, lock) => String(p).endsWith('.tmp') && path.basename(String(p)).startsWith('basis.json.lock.') === lock
+        let sites = [
+            ['建立互斥檔之暫存檔', 'must allow creating meta/basis.json.lock', 'writeFileSync', (p) => isTmp(p, true)],
+            ['建立互斥檔', 'must allow creating meta/basis.json.lock', 'linkSync', () => true],
+            ['讀取標記', 'must allow reading meta/basis.json', 'readFileSync', (p) => p === fp],
+            ['標記之暫存檔', 'must allow writing meta/basis.json', 'writeFileSync', (p) => isTmp(p, false)],
+        ]
+        for (let [nameE, errOf] of errs) {
+            for (let [nameS, msg, method, hit] of sites) {
+                let patch = {
+                    [method]: (f) => (...a) => {
+                        if (hit(...a)) {
+                            throw errOf()
+                        }
+                        return f(...a)
+                    },
+                }
+                assert.throws(() => withFs(patch, () => commitBasis(c, mkDay())), (e) => e.message === `invalid cfg.root: ${msg} (unknown)`, `${nameE} ${nameS}`)
+            }
+        }
+        assert.strictEqual(fs.existsSync(fp), false)
+        commitBasis(c, mkDay()) //還原後照常
+        assert.deepStrictEqual(fs.readdirSync(c.fds.meta), [BASIS_FILE])
     })
 
     it('src/util/basis.mjs之全部錯誤訊息皆為`invalid <名稱>: must …`(V19), 內插只限固定之名稱、鍵名、夾名與錯誤碼(V20: 不含輸入值)', function() {

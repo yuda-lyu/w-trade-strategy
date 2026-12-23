@@ -13,6 +13,7 @@ import isfun from 'wsemi/src/isfun.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import parfor from '../util/parfor.mjs'
+import codeOf from '../util/errCode.mjs'
 import pathOptOf from '../util/chkPath.mjs'
 import { normalizeUnit, barTimeOf } from '../cfg.mjs'
 import { ensureFolder } from '../util/fsx.mjs'
@@ -37,7 +38,9 @@ let RECOMPUTE_FAIL_STATUSES = Object.freeze(['mismatch', 'r8', 'unsupported', 'e
 
 
 /**
- * 數值陣列之分布摘要(最近秩分位數)
+ * 數值陣列之分布摘要
+ *
+ * 分位數取排序後之第Math.round(p×(n−1))個值(自0起算；n為有限數值之筆數，非有限數值者不計)，為原資料中之值、不內插；偶數筆之p50為中間兩值中較大者。此與最近秩定義(第ceil(p×n)個，自1起算)不同，兩者只在部分筆數下相同
  *
  * @function
  * @param {Array} vs 輸入數值陣列
@@ -46,6 +49,9 @@ let RECOMPUTE_FAIL_STATUSES = Object.freeze(['mismatch', 'r8', 'unsupported', 'e
  *
  * console.log(JSON.stringify(quantilesOf([5, 1, 4, 2, 3])))
  * // => {"n":5,"min":1,"p05":1,"p25":2,"p50":3,"p75":4,"p95":5,"max":5,"mean":3}
+ *
+ * console.log(JSON.stringify(quantilesOf([4, 2, 1, 3])))
+ * // => {"n":4,"min":1,"p05":1,"p25":2,"p50":3,"p75":3,"p95":4,"max":4,"mean":2.5}
  *
  */
 let quantilesOf = (vs) => {
@@ -71,8 +77,7 @@ let sha256Of = (data) => crypto.createHash('sha256').update(data).digest('hex')
 let renameRetry = (from, to) => {
     let r = fsRenameFileSafe(from, to, { overwrite: true, retries: 5 })
     if (r.error !== undefined) {
-        let code = r.error instanceof Error && typeof r.error.code === 'string' ? r.error.code : 'unknown'
-        throw new Error(`invalid opt.fdOut: must allow writing strategy files (${code})`)
+        throw new Error(`invalid opt.fdOut: must allow writing strategy files (${codeOf(r.error)})`)
     }
 }
 
@@ -271,7 +276,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     }
     let isFull = selected.length === all.length
 
-    //lock, 同一fdReport只容一個執行中之重算(原子建立; 殘留者以改名接手; 見recomputeLock.mjs)
+    //lock, 同一fdReport只容一個執行中之重算(原子建立; 殘留者〔含接手者所遺之保護檔〕以改名接手; 見recomputeLock.mjs)
     ensureFolder(fdReport, nameReport)
     let lock = acquireRecomputeLock(fdReport, { mode }, get(hooks, 'lock', {}))
     let staleLock = lock.staleLock

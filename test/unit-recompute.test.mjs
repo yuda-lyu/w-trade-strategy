@@ -1,5 +1,6 @@
 import assert from 'assert'
 import fs from 'fs'
+import { Worker } from 'worker_threads'
 import path from 'path'
 import crypto from 'crypto'
 import { spawn, spawnSync } from 'child_process'
@@ -18,6 +19,7 @@ import { acquireRecomputeLock, releaseRecomputeLock } from '../src/recompute/rec
 import { makeOtt } from '../src/util/ott.mjs'
 import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
 import { untilOne } from './tools/solveDet.mjs'
+import startLiveProc from './tools/liveProc.mjs'
 
 
 //規格來源: src/recompute/recomputeStrategies.mjs 與 recomputeStrategies_core.mjs 之 JSDoc(策略庫重算: 不重新求解, 依基礎單位重算摘要)
@@ -32,7 +34,8 @@ import { untilOne } from './tools/solveDet.mjs'
 //  C9 單一策略之最大持倉名義不設門檻: 超過目標uIni者照常重算寫出, 只統計其隻數、最大者與最大單位數並列清單(不處置)
 //  C10 寫出之安全: 不提供原地寫回; fdOut與fdIn同夾(含大小寫、目錄連結之別名)或互為上下層即拒; fdReport不得等於或位於fdIn、fdOut之內(各模式); 建立fdOut之後再核一次; 首次執行時fdOut須不存在或不含*.json; 前次中斷所遺之暫存檔於開始時清除; 每一個寫出案(含續跑、中止與被拒者)之原策略庫逐位不變
 //  C10(判定法) pathRelation: 正規路徑(realpathSync.native, win32不分大小寫)與目錄本體(dev+ino, 含上層)兩法各自可判定別名; 檔案識別為0者不以識別比對; 實體路徑取不到即throw
-//  C11 鎖檔: 原子建立(內容先寫暫存檔再link); 鎖檔之行程仍在即拒; 內容無法讀出而修改時刻很新者視為使用中; 其餘殘留者以改名接手(多行程同時接手只一個成功; 取走者非所判定之殘留鎖即放回並拒); 結束後(含例外)只釋放自己之鎖
+//  C11 鎖檔: 原子建立(內容先寫暫存檔再link); 鎖檔之行程仍在即拒; 內容無法讀出而修改時刻很新者視為使用中; 其餘殘留者以改名接手(多行程同時接手只一個成功; 鎖檔已非所判定之殘留鎖即拒); 結束後(含例外)只釋放自己之鎖
+//  C11(時效) 接手用之保護檔依同一判定: 接手者於持有期間被強制結束所遺者可由其後之接手者接手, 不須手動刪除; 所記pid等於本行程而檔案早於本行程啟動時刻者為前一個行程所遺; 本執行緒釋放失敗所遺者下次直接接手(規則帳本TS-22之同一機制, src/util/fileLock.mjs)
 //  C12 例外中止: 已開始處理者寫部分報告(crashed)後再拋出
 //  C13 檔名與檔內交易次數級距不一致之舊檔記nameMismatch(只列, 不擋; 輸出沿用原檔名); onProgress拋錯只計數不中斷
 
@@ -957,6 +960,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
 
         let fdPack = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
         let pidDead = null
+        let live = null //真實存在之他行程(before起、after結束)
         let nLock = 0
         let newRep = () => {
             let fd = path.resolve(fdTmp, `rep-lock-${nLock++}`)
@@ -965,6 +969,13 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         }
         let fpLockOf = (fd) => path.resolve(fd, 'recompute.lock')
         let old = () => new Date(Date.now() - 600000)
+        //putLock, 寫入鎖檔或保護檔(先前版本亦為此格式)並把修改時刻設為ageMs毫秒前
+        let rawOf = (pid, token = 'other') => JSON.stringify({ pid, token, at: 'x' })
+        let putLock = (fp, raw, ageMs = 0) => {
+            let t = new Date(Date.now() - ageMs)
+            fs.writeFileSync(fp, raw, 'utf8')
+            fs.utimesSync(fp, t, t)
+        }
         //leftovers, 取鎖過程之暫存檔(.tmp)與接手殘留鎖之保護檔(.takeover)皆不得留下
         let leftovers = (fd) => fs.readdirSync(fd).filter((f) => f.endsWith('.tmp') || f.endsWith('.takeover'))
         //race, n個子行程於同一時刻取同一fdReport之鎖, 取得者持有holdMs
@@ -982,20 +993,27 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             })))
         }
 
-        before(function() {
+        before(async function() {
             let child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8', windowsHide: true })
             pidDead = Number(child.stdout)
             assert.ok(Number.isInteger(pidDead) && pidDead > 0)
+            live = await startLiveProc()
+        })
+
+        after(async function() {
+            await live.stop()
         })
 
         it('鎖檔之行程仍在即拒(不動鎖檔, 訊息附鎖檔名與處置、不帶路徑V20); 行程已不存在者接手; 結束後釋放', async function() {
             let fdReport = newRep()
             let fpLock = fpLockOf(fdReport)
-            let held = JSON.stringify({ pid: process.pid, token: 't', mode: 'write', at: 'x' })
-            fs.writeFileSync(fpLock, held, 'utf8')
-            await assert.rejects(rc(base, { mode: 'verify', fdReport }), (err) => /正由另一個重算行程\(pid \d+\)使用/.test(err.message) && err.message.includes('recompute.lock') && !err.message.includes(fdReport) && /手動刪除該鎖檔/.test(err.message))
-            assert.strictEqual(fs.readFileSync(fpLock, 'utf8'), held) //不動他人之鎖檔
-            assert.strictEqual(fs.existsSync(path.resolve(fdReport, 'journal_verify.jsonl')), false)
+            for (let [pid, ageMs] of [[live.pid, 0], [live.pid, 600000], [process.pid, 0]]) { //他行程(不論多久)與本行程(同一行程內之另一個重算)
+                let held = JSON.stringify({ pid, token: 't', mode: 'write', at: 'x' })
+                putLock(fpLock, held, ageMs)
+                await assert.rejects(rc(base, { mode: 'verify', fdReport }), (err) => err.message.includes(`正由另一個重算行程(pid ${pid})使用`) && err.message.includes('recompute.lock') && !err.message.includes(fdReport) && /手動刪除該鎖檔/.test(err.message))
+                assert.strictEqual(fs.readFileSync(fpLock, 'utf8'), held) //不動他人之鎖檔
+                assert.strictEqual(fs.existsSync(path.resolve(fdReport, 'journal_verify.jsonl')), false)
+            }
             fs.writeFileSync(fpLock, JSON.stringify({ pid: pidDead, token: 't', mode: 'write', at: 'x' }), 'utf8')
             let r = await rc(base, { mode: 'verify', fdReport, limit: 2 })
             assert.deepStrictEqual([r.ok, r.staleLock], [true, true]) //C11 殘留接手
@@ -1045,6 +1063,22 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.strictEqual(fs.existsSync(fpLock), false)
         })
 
+        it('接手殘留鎖: 判定之後鎖檔已換成另一個殘留鎖(內容不同而修改時刻相同, 或內容相同而修改時刻不同)即非所判定者而拒, 不覆蓋', function() {
+            let t = Date.now() - 60000
+            let put = (fp, raw, ms) => {
+                fs.writeFileSync(fp, raw, 'utf8')
+                fs.utimesSync(fp, new Date(ms), new Date(ms))
+            }
+            for (let [token, ms] of [['stale2', t], ['stale', t + 5000]]) {
+                let fdReport = newRep()
+                let fpLock = fpLockOf(fdReport)
+                put(fpLock, rawOf(pidDead, 'stale'), t)
+                assert.throws(() => acquireRecomputeLock(fdReport, {}, { beforeTakeover: () => put(fpLock, rawOf(pidDead, token), ms) }), /他行程已先接手殘留鎖檔/, token)
+                assert.strictEqual(fs.readFileSync(fpLock, 'utf8'), rawOf(pidDead, token))
+                assert.deepStrictEqual(leftovers(fdReport), [])
+            }
+        })
+
         it('接手殘留鎖時鎖檔全程存在(以暫存檔改名覆蓋, 不先移走), 且保護檔使同時接手者只有一個進入: 持有保護檔期間他行程之建立與接手皆拒', function() {
             let fdReport = newRep()
             let fpLock = fpLockOf(fdReport)
@@ -1070,7 +1104,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.strictEqual(releaseRecomputeLock(lock), true)
         })
 
-        it('接手殘留鎖: 保護檔已存在(他行程正接手, 或當機所遺)即拒, 鎖檔與保護檔皆不動(偏安全, 訊息附處置)', function() {
+        it('接手殘留鎖: 保護檔已存在而未達殘留判定(內容無法讀出且修改時刻很新)即拒, 鎖檔與保護檔皆不動(訊息附處置)', function() {
             let fdReport = newRep()
             let fpLock = fpLockOf(fdReport)
             let fpGuard = path.resolve(fdReport, 'recompute.lock.takeover')
@@ -1083,6 +1117,184 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             let lock = acquireRecomputeLock(fdReport) //處置後可接手
             assert.strictEqual(lock.staleLock, true)
             assert.strictEqual(releaseRecomputeLock(lock), true)
+        })
+
+        it('接手殘留鎖: 保護檔所記行程仍存在者(不論多久)即拒, 鎖檔與保護檔皆不動', function() {
+            for (let ageMs of [0, 600000]) {
+                let fdReport = newRep()
+                let fps = [fpLockOf(fdReport), path.resolve(fdReport, 'recompute.lock.takeover')]
+                let raws = [rawOf(pidDead, 'stale'), rawOf(live.pid)]
+                putLock(fps[0], raws[0], ageMs)
+                putLock(fps[1], raws[1], ageMs)
+                assert.throws(() => acquireRecomputeLock(fdReport), /他行程正接手殘留鎖檔/)
+                assert.deepStrictEqual(fps.map((f) => fs.readFileSync(f, 'utf8')), raws)
+                assert.deepStrictEqual(fs.readdirSync(fdReport).sort(), ['recompute.lock', 'recompute.lock.takeover'])
+            }
+        })
+
+        it('接手殘留鎖: 保護檔為當機所遺者(所記行程已不存在即時、內容無法讀出者逾60秒)以同一方法接手, 不須手動刪除, 不留任何檔; 接手保護檔用之第2層保護檔亦為當機所遺者照樣接手', function() {
+            for (let [name, raw, ageMs, nested] of [['剛遺留', rawOf(pidDead), 0, false], ['修改時刻晚於現在', rawOf(pidDead), -5000, false], ['內容無法讀出', 'g', 600000, false], ['第2層亦遺留', rawOf(pidDead), 0, true]]) {
+                let fdReport = newRep()
+                let fpLock = fpLockOf(fdReport)
+                let fpGuard = path.resolve(fdReport, 'recompute.lock.takeover')
+                putLock(fpLock, rawOf(pidDead, 'stale'), Math.min(ageMs, 0))
+                putLock(fpGuard, raw, ageMs)
+                let link = fs.linkSync
+                let guards = []
+                fs.linkSync = (from, to) => { //第2層保護檔之檔名依所接手之保護檔而定: 於其首次建立之前放入遺留者
+                    if (String(to).endsWith('.takeover') && !guards.includes(to)) {
+                        guards.push(to)
+                        if (nested && to !== fpGuard && guards.length === 2) {
+                            putLock(to, rawOf(pidDead, 'nested'))
+                        }
+                    }
+                    return link(from, to)
+                }
+                let lock = null
+                try {
+                    lock = acquireRecomputeLock(fdReport)
+                }
+                finally {
+                    fs.linkSync = link
+                }
+                assert.strictEqual(guards.length, nested ? 3 : 2, name) //固定名之保護檔, 與接手它所用之各層
+                assert.strictEqual(guards[0], fpGuard, name)
+                assert.match(path.basename(guards[1]), /^recompute\.lock\.takeover\.[0-9a-f]{16}\.takeover$/, name)
+                assert.strictEqual(lock.staleLock, true, name)
+                assert.strictEqual(JSON.parse(fs.readFileSync(fpLock, 'utf8')).token, lock.token, name)
+                assert.deepStrictEqual(leftovers(fdReport), [], name)
+                assert.strictEqual(releaseRecomputeLock(lock), true, name)
+                assert.deepStrictEqual(fs.readdirSync(fdReport), [], name)
+            }
+        })
+
+        it('接手殘留之保護檔時他行程已先接手該保護檔 ⇒ 拒, 不刪除、不覆蓋他行程之保護檔; 只遺留保護檔而無鎖檔者, 取得鎖時一併移除殘留者、不動使用中者', function() {
+            let fdReport = newRep()
+            let fpLock = fpLockOf(fdReport)
+            let fpGuard = path.resolve(fdReport, 'recompute.lock.takeover')
+            putLock(fpLock, rawOf(pidDead, 'stale'))
+            putLock(fpGuard, rawOf(pidDead))
+            let link = fs.linkSync
+            let n = 0
+            fs.linkSync = (from, to) => {
+                if (String(to).endsWith('.takeover') && ++n === 2) {
+                    putLock(fpGuard, rawOf(live.pid)) //判定保護檔為殘留之後、接手之前
+                }
+                return link(from, to)
+            }
+            try {
+                assert.throws(() => acquireRecomputeLock(fdReport), /他行程正接手殘留鎖檔/)
+            }
+            finally {
+                fs.linkSync = link
+            }
+            assert.strictEqual(n, 2, '前提: 已於接手之前換檔')
+            assert.deepStrictEqual([fs.readFileSync(fpLock, 'utf8'), fs.readFileSync(fpGuard, 'utf8')], [rawOf(pidDead, 'stale'), rawOf(live.pid)])
+            fs.rmSync(fpLock)
+            let lock1 = acquireRecomputeLock(fdReport)
+            assert.strictEqual(lock1.staleLock, false)
+            assert.strictEqual(fs.readFileSync(fpGuard, 'utf8'), rawOf(live.pid)) //使用中者不動
+            assert.strictEqual(releaseRecomputeLock(lock1), true)
+            putLock(fpGuard, rawOf(pidDead))
+            let lock2 = acquireRecomputeLock(fdReport)
+            assert.deepStrictEqual(fs.readdirSync(fdReport), ['recompute.lock']) //殘留者移除
+            assert.strictEqual(releaseRecomputeLock(lock2), true)
+        })
+
+        it('鎖檔所記pid等於本行程而hr0相同者為本行程所持有: 檔案伺服器時鐘落後、其後啟動之worker執行緒之系統時鐘已往後調整者皆拒; hr0不同者(以同一pid立即重起之前一個行程所遺)立即接手', async function() {
+            this.timeout(30000)
+            let fdReport = newRep()
+            let fpLock = fpLockOf(fdReport)
+            let lock1 = acquireRecomputeLock(fdReport)
+            let raw = fs.readFileSync(fpLock, 'utf8')
+            let t = new Date(Date.now() - process.uptime() * 1000 - 3600000)
+            fs.utimesSync(fpLock, t, t)
+            assert.throws(() => acquireRecomputeLock(fdReport), /正由另一個重算行程\(pid \d+\)使用/)
+            let code = [
+                'const { workerData: w, parentPort } = require(\'worker_threads\')',
+                'let now = Date.now',
+                'Date.now = () => now() + 3600000',
+                'import(w.url).then((m) => {',
+                '    try { m.acquireRecomputeLock(w.fdReport); parentPort.postMessage(\'got\') }',
+                '    catch (err) { parentPort.postMessage(err.message) }',
+                '})',
+            ].join('\n')
+            let wk = new Worker(code, { eval: true, workerData: { fdReport, url: new URL('../src/recompute/recomputeLock.mjs', import.meta.url).href } })
+            let msg = await new Promise((resolve, reject) => {
+                wk.once('message', resolve)
+                wk.once('error', reject)
+            })
+            assert.match(msg, /正由另一個重算行程\(pid \d+\)使用/)
+            assert.strictEqual(fs.readFileSync(fpLock, 'utf8'), raw)
+            assert.strictEqual(releaseRecomputeLock(lock1), true)
+            let j = JSON.parse(raw)
+            fs.writeFileSync(fpLock, JSON.stringify({ ...j, hr0: j.hr0 - 50 }), 'utf8')
+            let lock2 = acquireRecomputeLock(fdReport)
+            assert.strictEqual(lock2.staleLock, true)
+            assert.strictEqual(releaseRecomputeLock(lock2), true)
+            assert.deepStrictEqual(leftovers(fdReport), [])
+        })
+
+        it('鎖檔或保護檔所記pid等於本行程而未記hr0者(先前版本所建): 早於本行程啟動時刻(逾2秒之餘裕)即為前一個同pid之行程所遺而立即接手; 只早於啟動時刻1秒(餘裕之內)者視為使用中而拒', function() {
+            let up = () => process.uptime() * 1000
+            for (let guard of [false, true]) {
+                let fdReport = newRep()
+                let fpLock = fpLockOf(fdReport)
+                let fp = guard ? path.resolve(fdReport, 'recompute.lock.takeover') : fpLock
+                putLock(fpLock, rawOf(pidDead, 'stale'))
+                putLock(fp, rawOf(process.pid), up() + 1000)
+                assert.throws(() => acquireRecomputeLock(fdReport), guard ? /他行程正接手殘留鎖檔/ : /正由另一個重算行程\(pid \d+\)使用/)
+                assert.strictEqual(fs.readFileSync(fp, 'utf8'), rawOf(process.pid))
+                //系統時鐘於執行期間往後調整1小時: 本行程所建之鎖檔不得因此被當成早於啟動時刻
+                putLock(fp, rawOf(process.pid))
+                let now = Date.now
+                Date.now = () => now() + 3600000
+                try {
+                    assert.throws(() => acquireRecomputeLock(fdReport), guard ? /他行程正接手殘留鎖檔/ : /正由另一個重算行程\(pid \d+\)使用/)
+                }
+                finally {
+                    Date.now = now
+                }
+                putLock(fp, rawOf(process.pid), up() + 4000)
+                let lock = acquireRecomputeLock(fdReport)
+                assert.strictEqual(lock.staleLock, true)
+                assert.strictEqual(releaseRecomputeLock(lock), true)
+                assert.deepStrictEqual(fs.readdirSync(fdReport), [])
+            }
+        })
+
+        it('釋放重試約1秒仍刪不掉者回傳false、不拋錯, 內容改寫為已釋放而下次取鎖直接接手, 其間已換成他者之鎖者不接手; 短暫刪不掉者重試至刪除為止', function() {
+            this.timeout(30000)
+            let fdReport = newRep()
+            let fpLock = fpLockOf(fdReport)
+            //releaseBusy, 釋放而前nBusy次刪除失敗, 回傳[釋放之結果,刪除之嘗試次數]
+            let releaseBusy = (lock, nBusy) => {
+                let rm = fs.rmSync
+                let n = 0
+                fs.rmSync = (p, ...a) => {
+                    if (p === fpLock && ++n <= nBusy) {
+                        throw Object.assign(new Error('native'), { code: 'EBUSY' })
+                    }
+                    return rm(p, ...a)
+                }
+                try {
+                    return [releaseRecomputeLock(lock), n]
+                }
+                finally {
+                    fs.rmSync = rm
+                }
+            }
+            assert.deepStrictEqual(releaseBusy(acquireRecomputeLock(fdReport), 3), [true, 4])
+            assert.strictEqual(releaseBusy(acquireRecomputeLock(fdReport), Infinity)[0], false)
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(fpLock, 'utf8')), { released: true })
+            let lock = acquireRecomputeLock(fdReport)
+            assert.strictEqual(lock.staleLock, true)
+            assert.strictEqual(releaseBusy(lock, Infinity)[0], false)
+            fs.writeFileSync(fpLock, rawOf(live.pid), 'utf8')
+            assert.throws(() => acquireRecomputeLock(fdReport), (e) => e.message.includes(`(pid ${live.pid})`))
+            assert.strictEqual(fs.readFileSync(fpLock, 'utf8'), rawOf(live.pid))
+            fs.rmSync(fpLock)
+            assert.deepStrictEqual(leftovers(fdReport), [])
         })
 
         it('接手殘留鎖: 判定之後鎖檔被移除(他行程釋放或手動刪除) ⇒ 以原子建立取得(staleLock); 他行程於其間已建立新鎖 ⇒ 拒', function() {
@@ -1099,7 +1311,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.strictEqual(releaseRecomputeLock(lock), true)
             //移除之後他行程已建立新鎖
             fs.writeFileSync(fpLock, JSON.stringify({ pid: pidDead, token: 'stale', at: 'x' }), 'utf8')
-            let held = JSON.stringify({ pid: process.pid, token: 'other', at: 'x' })
+            let held = rawOf(live.pid)
             assert.throws(() => acquireRecomputeLock(fdReport, {}, {
                 beforeTakeover: () => {
                     fs.writeFileSync(fpLock, held, 'utf8')
@@ -1130,16 +1342,21 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.deepStrictEqual(leftovers(fdReport), [])
         })
 
-        it('多個子行程同時接手同一殘留鎖: 恰一個取得(staleLock恆為true, 因鎖檔全程存在而不會被他行程搶先建立), 其餘皆拒; 不留暫存檔與保護檔', async function() {
-            let fdReport = newRep()
-            fs.writeFileSync(fpLockOf(fdReport), JSON.stringify({ pid: pidDead, token: 'stale', at: 'x' }), 'utf8')
-            let rs = await race(fdReport, 6, 3000)
-            assert.strictEqual(rs.filter((x) => x.got).length, 1, JSON.stringify(rs)) //C11
-            assert.deepStrictEqual(rs.filter((x) => x.got).map((x) => [x.staleLock, x.released]), [[true, true]])
-            assert.ok(rs.filter((x) => !x.got).every((x) => /正由另一個重算行程/.test(x.err)), JSON.stringify(rs))
-            assert.strictEqual(fs.existsSync(fpLockOf(fdReport)), false)
-            assert.deepStrictEqual(leftovers(fdReport), [])
-        })
+        for (let guard of [false, true]) {
+            it(`多個子行程同時接手同一殘留鎖${guard ? '(另有當機所遺之保護檔)' : ''}: 恰一個取得(staleLock恆為true, 因鎖檔全程存在而不會被他行程搶先建立), 其餘皆拒; 不留暫存檔與保護檔`, async function() {
+                let fdReport = newRep()
+                fs.writeFileSync(fpLockOf(fdReport), JSON.stringify({ pid: pidDead, token: 'stale', at: 'x' }), 'utf8')
+                if (guard) {
+                    putLock(path.resolve(fdReport, 'recompute.lock.takeover'), rawOf(pidDead))
+                }
+                let rs = await race(fdReport, 6, 3000)
+                assert.strictEqual(rs.filter((x) => x.got).length, 1, JSON.stringify(rs)) //C11
+                assert.deepStrictEqual(rs.filter((x) => x.got).map((x) => [x.staleLock, x.released]), [[true, true]])
+                assert.ok(rs.filter((x) => !x.got).every((x) => /正由另一個重算行程/.test(x.err)), JSON.stringify(rs))
+                assert.strictEqual(fs.existsSync(fpLockOf(fdReport)), false)
+                assert.deepStrictEqual(leftovers(fdReport), [])
+            })
+        }
 
     })
 
@@ -1174,15 +1391,21 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
     it('C12b TS-45 暫存檔改名為輸出檔失敗之錯誤碼與重試次數: EPERM(Windows上重試5次共6次嘗試, 他平台1次)與EXDEV(不重試, 1次)皆以固定訊息帶其錯誤碼, 不含路徑與原生訊息', async function() {
         this.timeout(60000)
         let isWin = process.platform === 'win32'
-        for (let [code, nWant] of [['EPERM', isWin ? 6 : 1], ['EXDEV', 1], [undefined, 1]]) { //undefined: 錯誤無字串之碼(Error而code非字串者)取unknown, 不帶undefined
-            let fdOutE = path.resolve(fdTmp, `out-rn-${code}`)
-            let fdReport = path.resolve(fdTmp, `rep-rn-${code}`)
+        let getterErr = {
+            get code() {
+                throw new Error('getter native message')
+            },
+        }
+        for (let [name, desc, nWant] of [['EPERM', { value: 'EPERM' }, isWin ? 6 : 1], ['EXDEV', { value: 'EXDEV' }, 1], ['none', { value: undefined }, 1], ['empty', { value: '' }, 1], ['getter', Object.getOwnPropertyDescriptor(getterErr, 'code'), 1]]) { //後3者(無碼、空字串、讀取code即拋錯)取不到有效之碼, 訊息以unknown代之
+            let code = ['EPERM', 'EXDEV'].includes(name) ? name : 'unknown'
+            let fdOutE = path.resolve(fdTmp, `out-rn-${name}`)
+            let fdReport = path.resolve(fdTmp, `rep-rn-${name}`)
             let rn = fs.renameSync
             let n = 0
             fs.renameSync = (a, b, ...rest) => {
                 if (String(a).endsWith('.tmp-recompute') && path.resolve(String(b)).startsWith(fdOutE)) {
                     n++
-                    throw Object.assign(new Error(`${code}: native message with path ${String(b)}`), { code })
+                    throw Object.defineProperty(new Error(`${name}: native message with path ${String(b)}`), 'code', desc)
                 }
                 return rn.call(fs, a, b, ...rest)
             }
@@ -1193,9 +1416,9 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
                 fs.renameSync = rn
             }
             let rep = JSON.parse(fs.readFileSync(path.resolve(fdReport, 'report_write.json'), 'utf8'))
-            assert.ok(rep.crashed.includes(`invalid opt.fdOut: must allow writing strategy files (${code ?? 'unknown'})`), `${code} crashed=${rep.crashed}`)
-            assert.ok(!rep.crashed.includes(fdOutE) && !rep.crashed.includes('native message'), `${code} 訊息不含路徑與原生訊息`)
-            assert.strictEqual(n, nWant, `${code} 改名之嘗試次數`)
+            assert.ok(rep.crashed.includes(`invalid opt.fdOut: must allow writing strategy files (${code})`), `${name} crashed=${rep.crashed}`)
+            assert.ok(!rep.crashed.includes(fdOutE) && !rep.crashed.includes('native message'), `${name} 訊息不含路徑與原生訊息`)
+            assert.strictEqual(n, nWant, `${name} 改名之嘗試次數`)
         }
     })
 
@@ -1341,6 +1564,15 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         assert.deepStrictEqual(checkInvariant(d, settingsU(d), { ...sm, numTrade: sm.numTrade * 10 + 7 }), ['numTrade', '(fileName)']) //C4 跨級距 ⇒ 檔名改變
         assert.deepStrictEqual(diffSummary({ timeTest: 'a', x: 1, y: [1, 2] }, { timeTest: 'b', x: 1, y: [1, 3], z: 0 }), ['y', 'z']) //C1 timeTest不比、缺欄列入
         assert.deepStrictEqual(quantilesOf([3, 1, 2]), { n: 3, min: 1, p05: 1, p25: 2, p50: 2, p75: 3, p95: 3, max: 3, mean: 2 })
+    })
+
+    it('quantilesOf之口徑(JSDoc): 取排序後之第Math.round(p×(n−1))個值(自0起算)、不內插, 偶數筆之p50為中間兩值中較大者(與最近秩ceil(p×n)不同); 非有限數值不計, 無值為null', function() {
+        //期望值以手算之索引寫出: n=2 → 0,0,1,1,1; n=4 → 0,1,2,2,3; n=20 → 1,5,10,14,18
+        assert.deepStrictEqual(quantilesOf([2, 1]), { n: 2, min: 1, p05: 1, p25: 1, p50: 2, p75: 2, p95: 2, max: 2, mean: 1.5 })
+        assert.deepStrictEqual(quantilesOf([40, 10, 30, 20]), { n: 4, min: 10, p05: 10, p25: 20, p50: 30, p75: 30, p95: 40, max: 40, mean: 25 })
+        assert.deepStrictEqual(quantilesOf([...Array(20)].map((v, i) => 20 - i)), { n: 20, min: 1, p05: 2, p25: 6, p50: 11, p75: 15, p95: 19, max: 20, mean: 10.5 })
+        assert.deepStrictEqual(quantilesOf([NaN, 40, 10, Infinity, 30, 20, null]), { n: 4, min: 10, p05: 10, p25: 20, p50: 30, p75: 30, p95: 40, max: 40, mean: 25 })
+        assert.strictEqual(quantilesOf([NaN]), null)
     })
 
 })
