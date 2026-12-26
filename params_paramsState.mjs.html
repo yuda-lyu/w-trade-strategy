@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    
+    <meta charset="utf-8">
+    <title>params/paramsState.mjs - Documentation</title>
+    
+    
+    <script src="scripts/prettify/prettify.js"></script>
+    <script src="scripts/prettify/lang-css.js"></script>
+    <!--[if lt IE 9]>
+      <script src="//html5shiv.googlecode.com/svn/trunk/html5.js"></script>
+    <![endif]-->
+    <link type="text/css" rel="stylesheet" href="styles/prettify.css">
+    <link type="text/css" rel="stylesheet" href="styles/jsdoc.css">
+    <script src="scripts/nav.js" defer></script>
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body>
+
+<input type="checkbox" id="nav-trigger" class="nav-trigger" />
+<label for="nav-trigger" class="navicon-button x">
+  <div class="navicon"></div>
+</label>
+
+<label for="nav-trigger" class="overlay"></label>
+
+<nav >
+    
+    
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#ASSM_DEFAULT">ASSM_DEFAULT</a></li><li><a href="global.html#BASIS_FILE">BASIS_FILE</a></li><li><a href="global.html#BASIS_GUARD">BASIS_GUARD</a></li><li><a href="global.html#CATALOG">CATALOG</a></li><li><a href="global.html#CFG_KEYS">CFG_KEYS</a></li><li><a href="global.html#COMPS_ALL">COMPS_ALL</a></li><li><a href="global.html#DERIVED_KEYS">DERIVED_KEYS</a></li><li><a href="global.html#ENDPOINT_INDEX">ENDPOINT_INDEX</a></li><li><a href="global.html#ENDPOINT_PRICE">ENDPOINT_PRICE</a></li><li><a href="global.html#ENGINES">ENGINES</a></li><li><a href="global.html#EVENT_KEYS">EVENT_KEYS</a></li><li><a href="global.html#FDS">FDS</a></li><li><a href="global.html#HEADS_INDEX">HEADS_INDEX</a></li><li><a href="global.html#HEADS_PRICE">HEADS_PRICE</a></li><li><a href="global.html#INTERVALS">INTERVALS</a></li><li><a href="global.html#INTERVAL_SEC_DEFAULT">INTERVAL_SEC_DEFAULT</a></li><li><a href="global.html#INVARIANT_KEYS">INVARIANT_KEYS</a></li><li><a href="global.html#LOCK_FRESH_MS">LOCK_FRESH_MS</a></li><li><a href="global.html#LOCK_NAME">LOCK_NAME</a></li><li><a href="global.html#METHODS_OML">METHODS_OML</a></li><li><a href="global.html#MSG_CACHE_CHANGED">MSG_CACHE_CHANGED</a></li><li><a href="global.html#MSG_READ_FOLDER">MSG_READ_FOLDER</a></li><li><a href="global.html#OML_BASIS_KEYS">OML_BASIS_KEYS</a></li><li><a href="global.html#OML_OPT_KEYS">OML_OPT_KEYS</a></li><li><a href="global.html#OML_RESERVED_KEYS">OML_RESERVED_KEYS</a></li><li><a href="global.html#RECOMPUTE_FAIL_STATUSES">RECOMPUTE_FAIL_STATUSES</a></li><li><a href="global.html#RECOMPUTE_MODES">RECOMPUTE_MODES</a></li><li><a href="global.html#SOLVE_MODES">SOLVE_MODES</a></li><li><a href="global.html#SOLVE_OPT_KEYS">SOLVE_OPT_KEYS</a></li><li><a href="global.html#TPS_DEFAULT">TPS_DEFAULT</a></li><li><a href="global.html#WTradeStrategy">WTradeStrategy</a></li><li><a href="global.html#acquireRecomputeLock">acquireRecomputeLock</a></li><li><a href="global.html#allowedComps">allowedComps</a></li><li><a href="global.html#assmDefaultOf">assmDefaultOf</a></li><li><a href="global.html#barTimeOf">barTimeOf</a></li><li><a href="global.html#basisOf">basisOf</a></li><li><a href="global.html#basisPendingOf">basisPendingOf</a></li><li><a href="global.html#binomTailGE">binomTailGE</a></li><li><a href="global.html#buildBaseBars">buildBaseBars</a></li><li><a href="global.html#buildCache">buildCache</a></li><li><a href="global.html#buildKp">buildKp</a></li><li><a href="global.html#buildOhlc">buildOhlc</a></li><li><a href="global.html#buildP2Data">buildP2Data</a></li><li><a href="global.html#buildParams">buildParams</a></li><li><a href="global.html#calcOrdersStability">calcOrdersStability</a></li><li><a href="global.html#canonOf">canonOf</a></li><li><a href="global.html#checkBarGrid">checkBarGrid</a></li><li><a href="global.html#checkBasis">checkBasis</a></li><li><a href="global.html#checkInvariant">checkInvariant</a></li><li><a href="global.html#chkFactorValues">chkFactorValues</a></li><li><a href="global.html#chkInputs">chkInputs</a></li><li><a href="global.html#chkNoKlineFile">chkNoKlineFile</a></li><li><a href="global.html#chkOhlcDone">chkOhlcDone</a></li><li><a href="global.html#chkOml">chkOml</a></li><li><a href="global.html#chkParams">chkParams</a></li><li><a href="global.html#chkPathStr">chkPathStr</a></li><li><a href="global.html#chkSeed">chkSeed</a></li><li><a href="global.html#chkSingleComplete">chkSingleComplete</a></li><li><a href="global.html#chkSweepCache">chkSweepCache</a></li><li><a href="global.html#chkTar">chkTar</a></li><li><a href="global.html#chkWallClockBound">chkWallClockBound</a></li><li><a href="global.html#classifyKeys">classifyKeys</a></li><li><a href="global.html#cleanFolder">cleanFolder</a></li><li><a href="global.html#codeOf">codeOf</a></li><li><a href="global.html#commitBasis">commitBasis</a></li><li><a href="global.html#compsCloseOnly">compsCloseOnly</a></li><li><a href="global.html#countJson">countJson</a></li><li><a href="global.html#countJsonOrThrow">countJsonOrThrow</a></li><li><a href="global.html#createCore">createCore</a></li><li><a href="global.html#createPipeline">createPipeline</a></li><li><a href="global.html#createSolver">createSolver</a></li><li><a href="global.html#dedupStrategies">dedupStrategies</a></li><li><a href="global.html#diffSummary">diffSummary</a></li><li><a href="global.html#dropMark">dropMark</a></li><li><a href="global.html#edgesOf">edgesOf</a></li><li><a href="global.html#ensureFolder">ensureFolder</a></li><li><a href="global.html#eqYrOf">eqYrOf</a></li><li><a href="global.html#errAllFailed">errAllFailed</a></li><li><a href="global.html#errTextOf">errTextOf</a></li><li><a href="global.html#fetchBinance">fetchBinance</a></li><li><a href="global.html#fieldsOf">fieldsOf</a></li><li><a href="global.html#filterKeysCloseOnly">filterKeysCloseOnly</a></li><li><a href="global.html#fpBasisOf">fpBasisOf</a></li><li><a href="global.html#fpCacheOf">fpCacheOf</a></li><li><a href="global.html#fpOhlcMarkOf">fpOhlcMarkOf</a></li><li><a href="global.html#fpParamsMarkOf">fpParamsMarkOf</a></li><li><a href="global.html#fpSourceOf">fpSourceOf</a></li><li><a href="global.html#funAddKeysInVbs">funAddKeysInVbs</a></li><li><a href="global.html#gapsOf">gapsOf</a></li><li><a href="global.html#hasMark">hasMark</a></li><li><a href="global.html#hasSkippedTime">hasSkippedTime</a></li><li><a href="global.html#hashKlineOf">hashKlineOf</a></li><li><a href="global.html#idOf">idOf</a></li><li><a href="global.html#intervalSec">intervalSec</a></li><li><a href="global.html#isBarComplete">isBarComplete</a></li><li><a href="global.html#isHeld">isHeld</a></li><li><a href="global.html#isKeyCloseOnly">isKeyCloseOnly</a></li><li><a href="global.html#isKlineKey">isKlineKey</a></li><li><a href="global.html#isMode">isMode</a></li><li><a href="global.html#isShareErr">isShareErr</a></li><li><a href="global.html#isTp">isTp</a></li><li><a href="global.html#isWithin">isWithin</a></li><li><a href="global.html#klineKeysOf">klineKeysOf</a></li><li><a href="global.html#limitsOf">limitsOf</a></li><li><a href="global.html#listJsonKeys">listJsonKeys</a></li><li><a href="global.html#loadCheckedCache">loadCheckedCache</a></li><li><a href="global.html#makeFastEngine">makeFastEngine</a></li><li><a href="global.html#makeOtt">makeOtt</a></li><li><a href="global.html#makeRunTar">makeRunTar</a></li><li><a href="global.html#newHolder">newHolder</a></li><li><a href="global.html#nmByPeriodOf">nmByPeriodOf</a></li><li><a href="global.html#nmKeyOf">nmKeyOf</a></li><li><a href="global.html#nmOfStat">nmOfStat</a></li><li><a href="global.html#normalizeCfg">normalizeCfg</a></li><li><a href="global.html#normalizeExternal">normalizeExternal</a></li><li><a href="global.html#normalizeUnit">normalizeUnit</a></li><li><a href="global.html#nowIso">nowIso</a></li><li><a href="global.html#omlOf">omlOf</a></li><li><a href="global.html#openParams">openParams</a></li><li><a href="global.html#optBol">optBol</a></li><li><a href="global.html#optFnOf">optFnOf</a></li><li><a href="global.html#optFun">optFun</a></li><li><a href="global.html#optObj">optObj</a></li><li><a href="global.html#optPath">optPath</a></li><li><a href="global.html#optStrs">optStrs</a></li><li><a href="global.html#optTime">optTime</a></li><li><a href="global.html#parfor">parfor</a></li><li><a href="global.html#parseComps">parseComps</a></li><li><a href="global.html#pathOptOf">pathOptOf</a></li><li><a href="global.html#prepareSolve">prepareSolve</a></li><li><a href="global.html#putMark">putMark</a></li><li><a href="global.html#quantilesOf">quantilesOf</a></li><li><a href="global.html#r">r</a></li><li><a href="global.html#rawKeyOf">rawKeyOf</a></li><li><a href="global.html#rawPlanOf">rawPlanOf</a></li><li><a href="global.html#readAssm">readAssm</a></li><li><a href="global.html#readBasis">readBasis</a></li><li><a href="global.html#readCache">readCache</a></li><li><a href="global.html#readCacheOpt">readCacheOpt</a></li><li><a href="global.html#readCsvFolder">readCsvFolder</a></li><li><a href="global.html#readF1Factors">readF1Factors</a></li><li><a href="global.html#readFetchOpt">readFetchOpt</a></li><li><a href="global.html#readIfExists">readIfExists</a></li><li><a href="global.html#readJsonOr">readJsonOr</a></li><li><a href="global.html#readJsonState">readJsonState</a></li><li><a href="global.html#readKline">readKline</a></li><li><a href="global.html#readOhlc">readOhlc</a></li><li><a href="global.html#readOhlcOpt">readOhlcOpt</a></li><li><a href="global.html#readParamsOpt">readParamsOpt</a></li><li><a href="global.html#readRaw">readRaw</a></li><li><a href="global.html#readSolveOpt">readSolveOpt</a></li><li><a href="global.html#readSweepBase">readSweepBase</a></li><li><a href="global.html#readSweepOpt">readSweepOpt</a></li><li><a href="global.html#readerOfNested">readerOfNested</a></li><li><a href="global.html#recomputeStrategies">recomputeStrategies</a></li><li><a href="global.html#relationOf">relationOf</a></li><li><a href="global.html#release">release</a></li><li><a href="global.html#releaseRecomputeLock">releaseRecomputeLock</a></li><li><a href="global.html#removeEmptyArrayJsons">removeEmptyArrayJsons</a></li><li><a href="global.html#removeFile">removeFile</a></li><li><a href="global.html#replaceAtomic">replaceAtomic</a></li><li><a href="global.html#resolveNmOpt">resolveNmOpt</a></li><li><a href="global.html#resolveNmPeriod">resolveNmPeriod</a></li><li><a href="global.html#roundRandomOf">roundRandomOf</a></li><li><a href="global.html#runRound">runRound</a></li><li><a href="global.html#serializableCfg">serializableCfg</a></li><li><a href="global.html#sha256Of">sha256Of</a></li><li><a href="global.html#sliceByPeriod">sliceByPeriod</a></li><li><a href="global.html#solve">solve</a></li><li><a href="global.html#solveFwdOf">solveFwdOf</a></li><li><a href="global.html#sweepCfgOf">sweepCfgOf</a></li><li><a href="global.html#sweepNumOptsOf">sweepNumOptsOf</a></li><li><a href="global.html#sweepPairs">sweepPairs</a></li><li><a href="global.html#sweepSingle">sweepSingle</a></li><li><a href="global.html#thOptsOf">thOptsOf</a></li><li><a href="global.html#timeOptsOf">timeOptsOf</a></li><li><a href="global.html#toNumericUnit">toNumericUnit</a></li><li><a href="global.html#tryAcquire">tryAcquire</a></li><li><a href="global.html#validateDef">validateDef</a></li><li><a href="global.html#wallClockKindOf">wallClockKindOf</a></li><li><a href="global.html#writeJson">writeJson</a></li></ul>
+    
+</nav>
+
+<div id="main">
+    
+    <h1 class="page-title">params/paramsState.mjs</h1>
+    
+
+    
+
+
+
+    
+    <section>
+        <article>
+            <pre class="prettyprint source linenums"><code>import fs from 'fs'
+import path from 'path'
+import difference from 'lodash-es/difference.js'
+import isestr from 'wsemi/src/isestr.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import { readIfExists, readJsonState, listJsonKeys, writeJson } from '../util/fsx.mjs'
+import { hasMark, putMark, dropMark } from '../util/mark.mjs'
+import { hashKlineOf, readOhlc } from '../data/readOhlc.mjs'
+
+
+//本檔為因子夾(cfg.fds.param)狀態之紀錄與檢查: 與K線檔同名之檔、未完成標記(meta/params.incomplete.json)、各定義所依據之K線檔(meta/paramsSource.json)
+//  buildParams寫入; 先觸快取、普測、求解、重算於讀取因子之前檢查
+
+
+/**
+ * 價格與溢價指數K線檔之主檔名(小寫)
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(取keyOhlc、keyIndex)
+ * @returns {Array} 回傳主檔名字串陣列，未設者不含
+ * @example
+ *
+ * console.log(klineKeysOf({ keyOhlc: 'ETH_price_4hr', keyIndex: 'ETH_index_4hr' }).join(' '))
+ * // => eth_price_4hr eth_index_4hr
+ *
+ */
+let klineKeysOf = (cfg) => [cfg.keyOhlc, cfg.keyIndex].filter((k) => isestr(k)).map((k) => k.toLowerCase())
+
+
+/**
+ * 序列鍵是否與價格或溢價指數K線檔同名(不分大小寫：Windows之檔名不分)
+ *
+ * 讀取端(w-data-tdprovide)以因子夾優先於K線夾，因子夾內有同名檔者，先觸快取與回測即以該檔當K線；buildParams寫入前與各階段讀取前共用此判定
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(取keyOhlc、keyIndex)
+ * @param {String} key 輸入序列鍵
+ * @returns {Boolean} 回傳是否同名布林值
+ * @example
+ *
+ * let cfg = { keyOhlc: 'ETH_price_4hr', keyIndex: 'ETH_index_4hr' }
+ * console.log(isKlineKey(cfg, 'eth_PRICE_4hr'), isKlineKey(cfg, 'price_ohlc_none_RSI_rsi_1day'))
+ * // => true false
+ *
+ */
+let isKlineKey = (cfg, key) => klineKeysOf(cfg).includes(key.toLowerCase())
+
+
+/**
+ * 檢查因子夾內沒有與K線檔同名之檔(先前版本可能已寫入，見isKlineKey)
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(取fds.param、keyOhlc、keyIndex)
+ * @returns {undefined} 無回傳；因子夾不存在者通過，有同名檔者throw `invalid cfg.fds.param: must not hold a file named as a K-line file (…); remove that file and run buildCache again`，列舉不到者throw `can not read a folder of the work root`(系統錯誤碼於err.code)
+ * @example
+ * need test in nodejs.
+ *
+ * chkNoKlineFile(cfg)
+ */
+let chkNoKlineFile = (cfg) => {
+    let names = readIfExists(() => fs.readdirSync(cfg.fds.param), [])
+    if (names.some((f) => /\.json$/i.test(f) &amp;&amp; isKlineKey(cfg, f.slice(0, -5)))) {
+        throw new Error('invalid cfg.fds.param: must not hold a file named as a K-line file (&lt;name>_price_&lt;interval>.json, &lt;name>_index_&lt;interval>.json); remove that file and run buildCache again')
+    }
+}
+
+
+/**
+ * buildParams之未完成標記檔路徑(cfg.fds.meta/params.incomplete.json)
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @returns {String} 回傳標記檔絕對路徑
+ * @example
+ *
+ * console.log(fpParamsMarkOf({ fds: { meta: '/x/meta' } }).replace(/\\/g, '/').endsWith('/x/meta/params.incomplete.json'))
+ * // => true
+ *
+ */
+let fpParamsMarkOf = (cfg) => path.resolve(cfg.fds.meta, 'params.incomplete.json')
+
+
+/**
+ * 各定義所依據之K線檔之紀錄檔路徑(cfg.fds.meta/paramsSource.json)
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @returns {String} 回傳紀錄檔絕對路徑
+ * @example
+ *
+ * console.log(fpSourceOf({ fds: { meta: '/x/meta' } }).replace(/\\/g, '/').endsWith('/x/meta/paramsSource.json'))
+ * // => true
+ *
+ */
+let fpSourceOf = (cfg) => path.resolve(cfg.fds.meta, 'paramsSource.json')
+
+
+//isIds, 非空字串之陣列(可為空陣列)
+let isIds = (vs) => Array.isArray(vs) &amp;&amp; vs.every((v) => isestr(v))
+
+//isSource, 一個定義之來源紀錄{cointpe,hash}
+let isSource = (v) => isPlainObj(v) &amp;&amp; (v.cointpe === 'price' || v.cointpe === 'index') &amp;&amp; isestr(v.hash)
+
+
+//readMark, 讀取未完成標記所記之{defs,series}; 沒有標記者為null, 內容不是本套件所寫者throw(無從得知哪些序列不完整)
+let readMark = (cfg) => {
+    let { state, data } = readJsonState(fpParamsMarkOf(cfg), 'can not read meta/params.incomplete.json')
+    if (state === 'none') {
+        return null
+    }
+    if (!isPlainObj(data) || !isIds(data.defs) || !isIds(data.series)) {
+        throw new Error('invalid meta/params.incomplete.json: must be the file this package wrote; empty cfg.fds.param and run buildParams again')
+    }
+    return { defs: data.defs, series: data.series }
+}
+
+
+//readSource, 讀取各定義之來源紀錄{定義id:{cointpe,hash}}; 沒有紀錄檔者為null(先前版本), 內容不是本套件所寫者throw
+let readSource = (cfg) => {
+    let { state, data } = readJsonState(fpSourceOf(cfg), 'can not read meta/paramsSource.json')
+    if (state === 'none') {
+        return null
+    }
+    if (!isPlainObj(data) || !isPlainObj(data.defs) || !Object.values(data.defs).every(isSource)) {
+        throw new Error('invalid meta/paramsSource.json: must be the file this package wrote; empty cfg.fds.param and run buildParams again')
+    }
+    return data.defs
+}
+
+
+//union, 兩清單之聯集(依先後, 不重複)
+let union = (a, b) => [...new Set([...a, ...b])]
+
+
+/**
+ * 開啟因子夾之一次寫入，供buildParams依序使用；本函數只讀不寫(前次之標記或來源紀錄讀不到、內容不是本套件所寫者即throw，先於任何寫檔)
+ *
+ * 因子夾沒有任何json檔者視為已清空：前次之標記與來源紀錄所指之序列已不存在，皆不沿用
+ * begin於第一個序列檔之前呼叫：寫下未完成標記(前次未處理完者與本次要處理者之聯集)
+ * finish於meta/params.json寫成後呼叫：先寫各定義之來源紀錄(本次處理者換新、其餘沿用)，再由標記剔除本次處理者，剔完即移除標記，未剔完者保留
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @returns {Object} 回傳{begin,finish}；begin({defs,series})之defs為定義id陣列、series為外部序列鍵陣列；finish({defs,series,sources})之sources為{定義id:{cointpe,hash}}，回傳仍未完整之{defs,series}，皆已完整者回傳null；寫檔或移除失敗者throw `invalid cfg.fds.meta: must allow writing files`(系統錯誤碼於err.code)
+ * @example
+ * need test in nodejs.
+ *
+ * let ses = openParams(cfg)
+ * ses.begin({ defs: ['price_ohlc_rsi'], series: [] })
+ * //寫出各序列與meta/params.json
+ * let left = ses.finish({ defs: ['price_ohlc_rsi'], series: [], sources: { 'price_ohlc_rsi': { cointpe: 'price', hash: '…' } } })
+ */
+let openParams = (cfg) => {
+    let name = 'cfg.fds.meta'
+    let fpMark = fpParamsMarkOf(cfg)
+    let empty = listJsonKeys(cfg.fds.param).length === 0
+    let had = (empty ? null : readMark(cfg)) ?? { defs: [], series: [] }
+    let sourcesHad = (empty ? null : readSource(cfg)) ?? {}
+    return {
+        begin: ({ defs, series }) => {
+            putMark(fpMark, { defs: union(had.defs, defs), series: union(had.series, series) }, name)
+        },
+        finish: ({ defs, series, sources }) => {
+            writeJson(fpSourceOf(cfg), { defs: { ...sourcesHad, ...sources } }, { name })
+            let left = { defs: difference(had.defs, defs), series: difference(had.series, series) }
+            if (left.defs.length + left.series.length > 0) {
+                putMark(fpMark, left, name)
+                return left
+            }
+            dropMark(fpMark, name)
+            return null
+        },
+    }
+}
+
+
+/**
+ * 檢查因子夾為buildParams完整之輸出(普測、求解、重算於讀取因子之前呼叫)
+ *
+ * 依序：
+ *   1. 因子夾內有與價格或溢價指數K線檔同名之檔者(不分大小寫)throw `invalid cfg.fds.param: must not hold a file named as a K-line file (…); remove that file and run buildCache again`(見isKlineKey)
+ *   2. 有未完成標記者(前次buildParams寫到一半，新舊序列與凍結值可能混存)throw `invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again`
+ *   3. useSource為true時，各定義所依據之K線檔雜湊(meta/paramsSource.json)與現有K線檔不同者(K線已換而因子仍為舊K線所算)throw `invalid cfg.fds.param: must hold factors computed from the current K-line files (&lt;個數> definitions are not); run buildParams again`；價格K線檔不存在或不是陣列者改報該檔不合(見readOhlc)；沒有紀錄檔(先前版本所建)者與opt.series之外部序列不核對
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Boolean} [opt.useSource=true] 輸入是否核對所依據之K線檔布林值，預設true
+ * @returns {undefined} 無回傳
+ * @example
+ * need test in nodejs.
+ *
+ * chkParams(cfg)
+ */
+let chkParams = (cfg, { useSource = true } = {}) => {
+    chkNoKlineFile(cfg)
+    if (hasMark(fpParamsMarkOf(cfg))) {
+        throw new Error('invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again')
+    }
+    if (!useSource) {
+        return
+    }
+    let sources = Object.values(readSource(cfg) ?? {})
+    let nBad = 0
+    for (let [cointpe, key] of [['price', cfg.keyOhlc], ['index', cfg.keyIndex]]) {
+        let vs = sources.filter((v) => v.cointpe === cointpe)
+        if (vs.length > 0) {
+            let hash = hashKlineOf(cfg, key)
+            nBad += vs.filter((v) => v.hash !== hash).length
+        }
+    }
+    if (nBad > 0) {
+        readOhlc(cfg) //價格K線檔本身不存在或已損壞者先報該檔不合, 不誤指為因子過期
+        throw new Error(`invalid cfg.fds.param: must hold factors computed from the current K-line files (${nBad} definitions are not); run buildParams again`)
+    }
+}
+
+
+export { klineKeysOf, isKlineKey, chkNoKlineFile, fpParamsMarkOf, fpSourceOf, openParams, chkParams }
+export default chkParams
+</code></pre>
+        </article>
+    </section>
+
+
+
+
+    
+    
+</div>
+
+<br class="clear">
+
+<footer>
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 23:22:12 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+</footer>
+
+<script>prettyPrint();</script>
+<script src="scripts/polyfill.js"></script>
+<script src="scripts/linenumber.js"></script>
+
+
+
+</body>
+</html>
