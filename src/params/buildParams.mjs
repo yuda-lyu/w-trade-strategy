@@ -9,14 +9,16 @@ import omit from 'lodash-es/omit.js'
 import isestr from 'wsemi/src/isestr.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import iseobj from 'wsemi/src/iseobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import haskey from 'wsemi/src/haskey.mjs'
 import wdt from 'w-data-trade/src/WDataTrade.mjs'
 import { chkIntervalSec, INTERVAL_SEC_BASE } from 'w-data-trade/src/resolvePeriods.mjs'
 import CATALOG from './catalog.mjs'
-import { ensureFolder, readJsonOr, writeJson, listJsonKeys, removeEmptyArrayJsons, nowIso } from '../util/fsx.mjs'
+import { ensureFolder, readJsonOr, readJsonState, writeJson, listJsonKeys, removeEmptyArrayJsons, nowIso } from '../util/fsx.mjs'
 import { checkBasis, commitBasis } from '../util/basis.mjs'
 import { chkWallClockBound } from '../util/wallClock.mjs'
 
@@ -412,12 +414,68 @@ let nmByPeriodOf = (periods, nmStat) => {
 }
 
 
+//okNm, 一組凍結之nm: 物件且avg為有限數值、std為大於0之有限數值(缺漏或null者dataConvert視為未給而以0、1代之, 序列即未正規化而不報錯)
+//  數字字串亦收: 較早版本把定義自帶之nm原樣寫入, 其內可為數字字串; 用到時由dataConvert以固定訊息拒絕, 不會靜默失真
+let okNm = (v) => isPlainObj(v) && isenum(v.avg) && isenum(v.std, { gt: 0 })
+
+//okNmItem, meta.nm之一項: 頂層與byPeriod(有記時; 可為空物件)之各期別皆須為有效之nm
+let okNmItem = (v) => okNm(v) && (v.byPeriod === undefined || (isPlainObj(v.byPeriod) && Object.values(v.byPeriod).every(okNm)))
+
+
+//okNmNum, 一組定義自帶之nm: 同okNm, 且avg與std之型別須為數值(不收數字字串, 同dataConvert)
+let okNmNum = (v) => okNm(v) && typeof v.avg === 'number' && typeof v.std === 'number'
+
+
+//ownNmOf, 定義自帶之nm(avg與std皆為數值或數字字串者視為自帶; byPeriod有給時原樣帶入); 未自帶者回傳null(由數據計算)
+//  將凍結於meta/params.json, 故於採用前檢查: 只由dataConvert檢核者, keyIn不在定義之keysIn內之輸出不經其檢核而照寫, 其後各次執行即因該檔被拒
+//  較讀回時(okNmItem)另要求型別為數值: 數字字串經dataConvert即被拒, 若照收則口徑標記與其他定義之序列已寫出才失敗, 不經dataConvert者則把字串凍結進meta
+//  無效者以固定訊息拋出(字樣同dataConvert; 不含輸入值)
+let ownNmOf = (nm) => {
+    if (!(iseobj(nm) && isnum(nm.avg) && isnum(nm.std))) {
+        return null
+    }
+    let own = { avg: nm.avg, std: nm.std }
+    if (nm.byPeriod !== undefined && nm.byPeriod !== null) {
+        own.byPeriod = nm.byPeriod
+    }
+    if (!(typeof own.avg === 'number' && isenum(own.avg))) {
+        throw new Error('invalid deal.nm.avg: must be a finite number')
+    }
+    if (!okNmNum(own)) {
+        throw new Error('invalid deal.nm.std: must be a finite number greater than 0')
+    }
+    if (own.byPeriod !== undefined && !(isPlainObj(own.byPeriod) && Object.values(own.byPeriod).every(okNmNum))) {
+        throw new Error('invalid deal.nm.byPeriod: must be an object of { avg, std } with a finite avg and a finite std > 0')
+    }
+    return own
+}
+
+
+//readMetaParams, 讀取meta/params.json: 只有不存在者回傳null(新建之工作根); 讀不到者, 與內容不是本套件所寫之形狀者, 皆以固定訊息拋出
+//  不得當成沒有: 其後會以現有數據重算nm與optMethod並覆寫該檔, 凍結值無法由數據回復(數據延長後重算即不同), 既有策略之門檻因而失真
+//  形狀: 物件且含物件之nm與optMethod(皆可為空); nm之各項見okNmItem(計算所得者各版皆寫出有限之avg與大於0之std, 標準差恰為0之序列寫為1); nmPeriod為null、未記, 或含timeStart與timeEnd之物件(各版皆如此寫出)
+let readMetaParams = (fp) => {
+    let { state, data } = readJsonState(fp, 'can not read meta/params.json')
+    if (state === 'none') {
+        return null
+    }
+    let nmPeriod = get(data, 'nmPeriod', null)
+    let okPeriod = nmPeriod === null || (isPlainObj(nmPeriod) && isestr(nmPeriod.timeStart) && isestr(nmPeriod.timeEnd))
+    if (!isPlainObj(data) || !isPlainObj(data.nm) || !Object.values(data.nm).every(okNmItem) || !isPlainObj(data.optMethod) || !okPeriod) {
+        throw new Error('invalid meta/params.json: must be the file this package wrote, or not exist')
+    }
+    return data
+}
+
+
 /**
  * 由K線序列計算指標參數(因子)序列並儲存至cfg.fds.param
  *
  * 參數定義預設為內建目錄(抽自使用端既有管線之34個定義，另增方向改變法與價格側之波動標準化動能、波動延伸、下跌統計、主動買賣量流共5個定義，共39個定義、170個輸出，另有停用之輸出6個)，可由opt.defs整組替換或opt.extraDefs追加，定義格式見src/params/catalog.mjs
  * 各定義經三道過濾: cfg.useIndex為false時剔除cointpe為'index'者；數據缺少定義fields任一欄位者剔除(供僅有OHLC之股價等數據)；opt.only/opt.exclude依id取捨
  * z-score正規化之nm(avg,std)由數據自算並凍結於cfg.fds.meta/params.json，之後重算參數時沿用凍結值(數據延長不致使既有策略之門檻失真)；opt.recalibrate為true時重算
+ * meta/params.json只有不存在時才視為新建之工作根：讀不到者(權限、占用、開檔數過多等)throw `can not read meta/params.json`(系統錯誤碼於err.code)，內容無法解析或不是本套件所寫之形狀者throw `invalid meta/params.json: must be the file this package wrote, or not exist`(須為物件；nm與optMethod為物件；nm各項為物件、其avg為有限數值、std為大於0之有限數值，有byPeriod者各期別同；nmPeriod為null或未記，或含timeStart與timeEnd之物件)；皆先於任何寫檔、不重算不覆寫(凍結值無法由數據回復)，opt.recalibrate為true時亦然；確定要重建者自行刪除該檔後重跑
+ * 定義自帶之nm(deal.nm，avg與std皆為數值或數字字串者視為自帶)直接採用並凍結，不由數據計算：採用前檢查，avg非有限數值、std非大於0之有限數值、有byPeriod而非物件或其任一期別不合者(各值之型別須為數值，數字字串亦為不合；讀回該檔時則照收，以相容先前版本所寫者)，依序throw `invalid deal.nm.avg: must be a finite number`、`invalid deal.nm.std: must be a finite number greater than 0`、`invalid deal.nm.byPeriod: must be an object of { avg, std } with a finite avg and a finite std > 0`(不含輸入值)，先於任何寫檔(含口徑標記與其他定義之序列)；keyIn不在該定義之keysIn內者(無對應序列，不經dataConvert檢核)亦同，以免寫入後其後各次執行皆因該檔被拒；meta已凍結該項者沿用凍結值，不檢查定義之值(opt.recalibrate為true時檢查)
  * nm之算法：指標一律以全部K線計算(同寫出之序列，起點為資料起點)，nm只取時間落於opt.nmPeriod(預設訓練期；含頭含尾)內之指標值統計，故寫出之序列於該期間內即為標準化(依nmStat之定義中心0、尺度1)；opt.nmPeriod是統計窗而非計算範圍，窗前之K線供指標暖機與累積；nm期間內無K線即throw
  * 指標(含opt.calcs之自訂method)須為因果者(各時刻之值只用該時刻與其前之資料)，否則窗內之值含窗後資訊(寫出之序列亦然)
  * 無任何值之期(根數不足、期間內未曾成立之門檻)不留序列檔：寫出後移除param/內內容解析後為長度0之陣列之json檔(含舊版本寫出者與本次未處理之定義者；其他檔不動)，其鍵不列入keys；有移除時另記於meta/params.json之emptyKeys並隨回傳列出(只列本次移除者)，無移除時兩處皆無此欄
@@ -531,10 +589,10 @@ let buildParams = async (cfg, opt = {}) => {
 
     //meta, 凍結之nm與optMethod(讀取先於停用輸出之取捨; opt.recalibrate之捨棄於其後)
     let fpMeta = path.resolve(fdMeta, 'params.json')
-    let meta = readJsonOr(fpMeta, null)
+    let meta = readMetaParams(fpMeta)
 
     //停用之輸出(deal.legacy): 只留工作根已凍結其nm者, 使既有策略引用之序列照常延長; 其餘(含新建之工作根)不計算
-    let nmHad = iseobj(get(meta, 'nm', null)) ? meta.nm : {}
+    let nmHad = meta === null ? {} : meta.nm
     defs = filter(map(defs, (def) => {
         let methods = map(def.methods, (m) => ({ ...m, deals: filter(m.deals, (d) => d.legacy !== true || haskey(nmHad, nmKeyOf(def, m.method, d.keyIn, d.keyOut))) }))
         return { ...def, methods: filter(methods, (m) => m.deals.length > 0) }
@@ -559,6 +617,26 @@ let buildParams = async (cfg, opt = {}) => {
         }
     }
 
+    //meta, 新建或opt.recalibrate重算者自空白起
+    let metaNew = false
+    if (meta === null || get(opt, 'recalibrate', false) === true) {
+        meta = { nm: {}, optMethod: {}, nmPeriod: null }
+        metaNew = true
+    }
+
+    //ownNms, 本次將採用(meta尚未凍結者)之定義自帶之nm; 檢查先於任何寫檔(含口徑標記與其他定義之序列), 採用者即檢查所得之值
+    let ownNms = new Map()
+    for (let def of defs) {
+        for (let m of def.methods) {
+            for (let d of m.deals) {
+                let own = haskey(meta.nm, nmKeyOf(def, m.method, d.keyIn, d.keyOut)) ? null : ownNmOf(d.nm)
+                if (own) {
+                    ownNms.set(d, own)
+                }
+            }
+        }
+    }
+
     //basis, 非預設口徑之工作根首次建立時寫入口徑標記(檢查已於函數開頭完成; 寫入於任何序列檔之前, 以重讀 → 比對 → 寫入防他行程同時寫入不同口徑)
     commitBasis(cfg, basisWrite)
 
@@ -567,19 +645,6 @@ let buildParams = async (cfg, opt = {}) => {
 
     //withIv, 交給dataConvert之optMethod一律帶cfg.intervalSec(各method同一每根秒數, 含不讀選項之orig)與識別鍵KEY_SHARE(見shareCalc)
     let withIv = (om) => Object.defineProperty({ ...om, intervalSec: cfg.intervalSec }, KEY_SHARE, { value: {} })
-
-    //meta, 新建或opt.recalibrate重算者自空白起
-    let metaNew = false
-    if (!iseobj(meta) || get(opt, 'recalibrate', false) === true) {
-        meta = { nm: {}, optMethod: {}, nmPeriod: null }
-        metaNew = true
-    }
-    if (!iseobj(meta.nm)) {
-        meta.nm = {}
-    }
-    if (!iseobj(meta.optMethod)) {
-        meta.optMethod = {}
-    }
 
     //nmScope, nmStat, 新建或recalibrate重算時取opt之值(未給取預設), 已凍結者沿用凍結之值(meta無此二欄者視為預設), 須opt.recalibrate才改
     let nmScope = nmScopeOpt === null ? 'key' : nmScopeOpt
@@ -686,11 +751,8 @@ let buildParams = async (cfg, opt = {}) => {
                 if (haskey(meta.nm, nk)) {
                     continue
                 }
-                if (iseobj(d.nm) && isnum(d.nm.avg) && isnum(d.nm.std)) {
-                    meta.nm[nk] = { avg: d.nm.avg, std: d.nm.std }
-                    if (d.nm.byPeriod !== undefined && d.nm.byPeriod !== null) {
-                        meta.nm[nk].byPeriod = d.nm.byPeriod //原樣帶入(有效性由dataConvert檢核)
-                    }
+                if (ownNms.has(d)) {
+                    meta.nm[nk] = ownNms.get(d)
                     continue
                 }
                 need = true

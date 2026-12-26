@@ -113,6 +113,21 @@ let isYoung = (age, ms) => ms > 0 && !(age > ms)
 
 
 /**
+ * 錯誤是否為檔案被他行程短暫開啟或刪除進行中所致(錯誤碼為EPERM、EBUSY或EACCES)，其餘(含取不到錯誤碼者)再試亦無用
+ *
+ * @function
+ * @param {*} err 輸入捕捉所得之錯誤(任意值)
+ * @returns {Boolean} 回傳布林值
+ * @example
+ *
+ * console.log(isShareErr({ code: 'EBUSY' }), isShareErr({ code: 'EXDEV' }), isShareErr(null))
+ * // => true false false
+ *
+ */
+let isShareErr = (err) => SHARE_CODES.includes(codeOf(err))
+
+
+/**
  * 讀檔之原文(utf8)
  *
  * 不存在回傳null；他行程改名覆蓋之瞬間可能遇暫時性之EPERM、EBUSY、EACCES，短暫重試(同步等待，第n次重試前等10*n毫秒)；仍失敗或其他錯誤原樣拋出(由呼叫端改以固定訊息，或視為讀不到)
@@ -132,11 +147,10 @@ let readRaw = (fp, retries = 5) => {
             return fs.readFileSync(fp, 'utf8')
         }
         catch (err) {
-            let code = codeOf(err)
-            if (code === 'ENOENT') {
+            if (codeOf(err) === 'ENOENT') {
                 return null
             }
-            if (k >= retries || !SHARE_CODES.includes(code)) {
+            if (k >= retries || !isShareErr(err)) {
                 throw err
             }
             sleepMs(10 * (k + 1))
@@ -244,7 +258,7 @@ let stateOf = (f, rule) => {
 
 //takeOver, 以content接手識別為id之殘留檔f, 回傳{ok,kind,pid,err}: 未成者kind為'guarded'(他行程正接手)、'none'或'changed'(判定之後f已被移除或已換成他者)、'failed'(覆蓋失敗)、'error'(建不出保護檔)
 //  保護檔fk預設以id命名(同一殘留檔只有一方能建立), 亦可由hooks.fpGuard固定; 持有保護檔後再核對f仍為該殘留檔, 才以改名覆蓋為自己之內容
-//  保護檔已存在且本身亦為殘留者(接手者當機所遺), 以同一方法接手該保護檔, 不直接刪除: 兩方同時判定時, 後者會刪到前者剛建立者
+//  保護檔已存在且本身亦為殘留者(接手者當機所遺), 以同一方法接手該保護檔, 不直接刪除: 兩方同時判定時, 後者會刪到前者剛建立者; 該次接手因占用而覆蓋失敗者為'guarded', 其餘原因(再試亦無用)為'failed'
 let takeOver = (f, id, content, rule, hooks = {}) => {
     let fk = hooks.fpGuard || `${f}.${id}.takeover`
     let c = createExcl(fk, content)
@@ -258,7 +272,8 @@ let takeOver = (f, id, content, rule, hooks = {}) => {
         }
         let rk = takeOver(fk, sk.id, content, rule)
         if (!rk.ok) {
-            return { ok: false, kind: rk.kind === 'error' ? 'error' : 'guarded', err: rk.err }
+            let isDenied = rk.kind === 'error' || (rk.kind === 'failed' && !isShareErr(rk.err))
+            return { ok: false, kind: isDenied ? rk.kind : 'guarded', err: rk.err }
         }
     }
     try {
@@ -313,7 +328,7 @@ let newHolder = (info = {}) => {
  *
  * 殘留：所記行程已不存在而逾rule.deadMs、未記有效pid而逾rule.unknownMs(皆依修改時刻)、或為本執行緒釋放失敗所遺者；所記行程仍存在者不論多久皆不是殘留(pid等於本行程而hr0與本行程不同者，為前一個同pid之行程所遺，視為已不存在；未記hr0者改看檔案是否早於本行程啟動時刻逾2秒)；讀不到內容者不臆測
  * 接手：先獨占建立保護檔(內容同鎖檔)使同時判定者只有一個進入，再核對鎖檔仍為所判定之殘留檔，才以改名覆蓋(鎖檔全程存在)；保護檔本身亦依同一判定而可被接手；取得後移除殘留之保護檔
- * 未取得者之kind：'alive'(所記行程仍存在，附pid)、'fresh'(未逾時限)、'unreadable'(讀不到內容)、'guarded'(他行程正接手)、'changed'(判定之後已由他行程取得，附pid)、'none'(判定之後已被移除，再建立一次仍未成，附err)、'failed'(接手時覆蓋失敗，附err)、'error'(建不出鎖檔或保護檔而非占用所致，附err)
+ * 未取得者之kind：'alive'(所記行程仍存在，附pid)、'fresh'(未逾時限)、'unreadable'(讀不到內容)、'guarded'(他行程正接手)、'changed'(判定之後已由他行程取得，附pid)、'none'(判定之後已被移除，再建立一次仍未成，附err)、'failed'(接手時覆蓋鎖檔失敗，或覆蓋當機所遺之保護檔失敗而非占用所致，附err)、'error'(建不出鎖檔或保護檔而非占用所致，附err)
  *
  * @function
  * @param {String} f 輸入鎖檔路徑字串(其資料夾須已存在)
@@ -476,4 +491,4 @@ let release = (f, token, stepMs = 25) => {
 }
 
 
-export { readRaw, replaceAtomic, newHolder, tryAcquire, isHeld, release }
+export { isShareErr, readRaw, replaceAtomic, newHolder, tryAcquire, isHeld, release }

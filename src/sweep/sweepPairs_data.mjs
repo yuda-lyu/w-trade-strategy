@@ -3,6 +3,7 @@ import uniq from 'lodash-es/uniq.js'
 import isnum from 'wsemi/src/isnum.mjs'
 import dataProvide from 'w-data-tdprovide/src/WDataTdprovide.mjs'
 import readF1Factors from './readF1Factors.mjs'
+import { chkFactorValues } from './common.mjs'
 
 
 //precompute共享因子資料(抽自使用端既有管線):
@@ -17,7 +18,8 @@ import readF1Factors from './readF1Factors.mjs'
  * @param {String} fdF1 輸入單因子策略資料夾路徑字串
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Integer} [opt.limit=0] 輸入每方向只取前limit個單因子，0為全量
- * @returns {Promise} 回傳Promise，resolve為{times,nBars,presentByKey,byMode:{long,short}}
+ * @param {String} [opt.name='fdF1'] 輸入訊息所用之單因子策略資料夾名稱字串(程式常數，不含路徑)
+ * @returns {Promise} 回傳Promise，resolve為{times,nBars,presentByKey,byMode:{long,short}}；所取之單因子策略有任一之方向或止盈比例不在先觸快取檔(sc.modes、sc.tps)者reject `invalid <name>: must hold strategies whose mode and rTakeProfit are built by buildCache with opt.modes and opt.tps`
  * @example
  * need test in nodejs.
  *
@@ -29,7 +31,7 @@ let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
     let limit = get(opt, 'limit', 0)
     let provideData = dataProvide(cfg.fds.ohlc, cfg.fds.param)
 
-    let factors = readF1Factors(fdF1)
+    let factors = readF1Factors(fdF1, sc.tps)
     let byMode = {
         long: factors.filter((f) => f.mode === 'long'),
         short: factors.filter((f) => f.mode === 'short'),
@@ -43,6 +45,11 @@ let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
         throw new Error(`單因子策略資料夾[${fdF1}]無策略, 請先執行sweepSingle`)
     }
 
+    //check, 配對之止盈止損候選取自兩個單因子策略, 其組合須皆在快取(例如以另一快取產出者即不合)
+    if (!all.every((f) => f.tpsl !== null && sc.modes.includes(f.mode))) {
+        throw new Error(`invalid ${get(opt, 'name', 'fdF1')}: must hold strategies whose mode and rTakeProfit are built by buildCache with opt.modes and opt.tps`)
+    }
+
     let ohlc = await provideData.getTimeSeriesByTimeRange(sc.keyOhlc, sc.tr.ts, sc.tr.te)
     let nBars = ohlc.length
     let times = ohlc.map((r) => r.time)
@@ -52,8 +59,10 @@ let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
 
     let presentByKey = {}
     let paramByKey = new Map()
+    let arrs = []
     for (let key of uniq(all.map((f) => f.key))) {
         let arr = await provideData.getTimeSeriesByTimeRange(key, sc.tr.ts, sc.tr.te)
+        arrs.push(arr)
         let pres = new Uint8Array(nBytes)
         let param = new Float64Array(nBars).fill(NaN)
         for (let rr of arr) {
@@ -68,6 +77,7 @@ let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
         presentByKey[key] = pres
         paramByKey.set(key, param)
     }
+    chkFactorValues(arrs)
 
     let toShared = (fsArr) => fsArr.map((f) => {
         let param = paramByKey.get(f.key)

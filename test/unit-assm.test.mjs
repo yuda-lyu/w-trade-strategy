@@ -354,8 +354,9 @@ describe('穩定度gate之opt讀取(TS-43)', function() {
             assert.deepStrictEqual(sc.assm, assmDefaultOf(6))
             assert.deepStrictEqual(Object.keys(sc.assm).length, 13)
             assert.deepStrictEqual(sweepCfgOf(c, { assm: null }).assm, assmDefaultOf(6))
-            assert.deepStrictEqual(sweepCfgOf(c, { assm: 'x' }).assm, assmDefaultOf(6))
-            assert.deepStrictEqual(sweepCfgOf(c, { assm: [1, 2] }).assm, assmDefaultOf(6))
+            for (let assm of ['x', '', 0, false, [1, 2], [], () => ({}), new Map()]) { //給了而不是一般物件者拒絕, 不以全部預設續跑
+                assert.throws(() => sweepCfgOf(c, { assm }), (e) => e.message === 'invalid opt.assm: must be an object', `${typeof assm} ${String(assm)}`)
+            }
             assert.deepStrictEqual(sweepCfgOf(c, null).assm, assmDefaultOf(6)) //修前opt為null時TypeError
         })
 

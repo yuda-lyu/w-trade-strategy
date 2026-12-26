@@ -3,6 +3,7 @@ import path from 'path'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import codeOf from '../util/errCode.mjs'
+import { readIfExists } from '../util/fsx.mjs'
 
 
 //DEPS, 預設之檔案系統操作(測試可逐項替換以驗各判定法之分支)
@@ -54,11 +55,13 @@ let canonOf = (p, deps = {}) => {
 /**
  * 既存資料夾之本體識別(dev + ino)
  *
- * 不存在、無法stat或檔案識別為0(部分網路分享與虛擬磁碟)時回傳null(不以識別比對, 只用正規路徑)
+ * 不存在或檔案識別為0(部分網路分享與虛擬磁碟)時回傳null(不以識別比對, 只用正規路徑)；讀不到其狀態者(權限、占用、開檔數過多等)throw `can not read a folder of the work root`(不含路徑，系統錯誤碼於err.code)，不當成沒有識別(兩個別名路徑實為同一夾時會判不出而放行寫出)；含NUL字元者視為不存在之名稱(同canonOf)
  *
  * @function
  * @param {String} p 輸入路徑字串
  * @param {Object} [deps={}] 輸入可替換之操作(只供測試注入)，預設{}
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Array} [opt.codes] 輸入回傳null而不throw之錯誤碼陣列，預設['ENOENT','ENOTDIR'](不存在)
  * @returns {String|null} 回傳`${dev}:${ino}`或null
  * @example
  *
@@ -66,15 +69,9 @@ let canonOf = (p, deps = {}) => {
  * // => null
  *
  */
-let idOf = (p, deps = {}) => {
+let idOf = (p, deps = {}, opt = {}) => {
     let d = { ...DEPS, ...deps }
-    let s = null
-    try {
-        s = d.stat(p)
-    }
-    catch (err) {
-        return null
-    }
+    let s = readIfExists(() => d.stat(maskNul(p)), null, opt)
     if (!s || s.ino === undefined || s.ino === null || BigInt(s.ino) === 0n) {
         return null
     }
@@ -82,12 +79,25 @@ let idOf = (p, deps = {}) => {
 }
 
 
-//idsUpOf, 自身與各既存上層之本體識別
-let idsUpOf = (p, deps) => {
+//CODES_UP, 兩夾之正規路徑同根時, 上層不取其識別之錯誤碼: 不存在者, 與不允許讀取其屬性者(權限可只擋上層而其下之資料夾照常可讀寫, 拒絕則此種配置永久無法重算; 該層之關係仍由正規路徑判定)
+let CODES_UP = ['ENOENT', 'ENOTDIR', 'EPERM', 'EACCES']
+
+
+//rootOf, 正規路徑之根(先經path.resolve: 分享根有無結尾分隔者為同一根)
+let rootOf = (p) => path.parse(path.resolve(p)).root
+
+
+//upOptOf, 上層識別之讀取設定: 兩正規路徑之根相同者用CODES_UP; 根不同者(例如磁碟路徑與指向同一處之網路分享路徑)正規路徑無從比對而只能靠識別, 故除不存在者外讀不到即throw
+let upOptOf = (ca, cb) => rootOf(ca) === rootOf(cb) ? { codes: CODES_UP } : {}
+
+
+//idsUpOf, 自身與各既存上層之本體識別(自身讀不到即throw, 見idOf; 上層依optUp)
+let idsUpOf = (p, deps, optUp) => {
     let out = []
-    let cur = path.resolve(p)
+    let fd = path.resolve(p)
+    let cur = fd
     for (;;) {
-        let id = idOf(cur, deps)
+        let id = idOf(cur, deps, cur === fd ? {} : optUp)
         if (id) {
             out.push(id)
         }
@@ -127,6 +137,8 @@ let isWithin = (child, parent) => isPathInside(maskNul(parent), maskNul(child), 
 /**
  * 兩資料夾之關係: 以正規路徑(canonOf)與本體識別(idOf, 含各上層)兩法判定, 任一法成立即採
  *
+ * 任一資料夾之狀態讀不到即throw(見idOf)，不只憑其餘一法判為無關；上層資料夾不允許讀取其屬性者(EPERM、EACCES)，兩正規路徑之根相同時不取其識別而由正規路徑判定，根不同時(例如磁碟路徑與網路分享路徑，正規路徑無從比對)同樣throw
+ *
  * @function
  * @param {String} a 輸入資料夾路徑字串
  * @param {String} b 輸入資料夾路徑字串
@@ -146,10 +158,11 @@ let relationOf = (a, b, deps = {}) => {
     if (ca === cb || (ia !== null && ia === ib)) {
         return 'same'
     }
-    if (isWithin(ca, cb) || (ib !== null && idsUpOf(a, deps).includes(ib))) {
+    let optUp = upOptOf(ca, cb)
+    if (isWithin(ca, cb) || (ib !== null && idsUpOf(a, deps, optUp).includes(ib))) {
         return 'aInB'
     }
-    if (isWithin(cb, ca) || (ia !== null && idsUpOf(b, deps).includes(ia))) {
+    if (isWithin(cb, ca) || (ia !== null && idsUpOf(b, deps, optUp).includes(ia))) {
         return 'bInA'
     }
     return null

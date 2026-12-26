@@ -12,7 +12,7 @@ import { createSolver, solve } from '../src/solve/solve.mjs'
 import { prepareSolve } from '../src/solve/solveRound.mjs'
 import recomputeStrategies from '../src/recompute/recomputeStrategies.mjs'
 import { checkBasis } from '../src/util/basis.mjs'
-import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
+import { buildFdTmp, cfgOf, writeCacheStub } from './tools/synthKit.mjs'
 
 
 //規格來源: 規則帳本TS-35(路徑輸入之入口檢測; 跨套件規格〈輸入參數之檢測機制〉K2、P4)
@@ -20,7 +20,7 @@ import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
 //  R02 含NUL字元即拒, 訊息`invalid <名稱>: must not contain a NUL character`; 訊息不含輸入值
 //  R03 拒收先於任何寫檔(工作根之檔案與資料夾不增不減)
 //  R04 未給(undefined、null、空字串)取預設(行為同既有)
-//合成資料: 各案之錯誤值逐一相異; 工作根以合成設定建立, 先觸快取以假檔代之(只供sweepCfgOf之存在檢查, 不被讀取)
+//合成資料: 各案之錯誤值逐一相異; 工作根以合成設定建立, 先觸快取以最小之有效檔代之(sweepCfgOf讀其比例與方向)
 
 
 let NUL = String.fromCharCode(0)
@@ -56,8 +56,7 @@ describe('路徑輸入之入口檢測(TS-35)', function() {
     before(function() {
         let { cfg } = cfgOf(fdTmp, 60)
         c = normalizeCfg(cfg)
-        fs.mkdirSync(c.fds.cache, { recursive: true })
-        fs.writeFileSync(fpCacheOf(c), '{}', 'utf8')
+        writeCacheStub(fpCacheOf(c))
         fs.mkdirSync(c.fds.strategies, { recursive: true })
     })
 

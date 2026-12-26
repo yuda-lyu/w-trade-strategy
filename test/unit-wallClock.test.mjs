@@ -20,6 +20,8 @@ import { HOSTS, probeHost, labelOf, kindOf } from './tools/tzOracle.mjs'
 //  K6 與主機時區無關: 主機UTC、台北、紐約、倫敦(子行程env.TZ, 斷言偏移生效)之wallClockKindOf與normalizeCfg之判定皆等於期望值
 //  K7 createPipeline之prepare: opt.paramsOpt.nmPeriod之timeStart、timeEnd與(執行快取時)opt.cacheOpt之ts、te落在空窗或重複之小時者, 先於任何階段(幣安抓取、外部數據之取得)即throw `invalid opt.paramsOpt.nmPeriod.<…>|opt.cacheOpt.<…>: …`, 不建夾; 不執行快取(cache: false)者不檢cacheOpt
 
+//  K8 hasSkippedTime: 標籤陣列內有任一'skipped'者為true, 結果同逐一以wallClockKindOf判定(只查當日或次日有時差變更者)
+
 
 let MSG = (name) => `invalid ${name}: must not be in a skipped or repeated hour of cfg.timeZone`
 
@@ -72,11 +74,13 @@ describe('wallClock(訓練期等牆鐘界線落在空窗或重複之小時者拒
     let fdTmp = null
     let wallClockKindOf = null
     let chkWallClockBound = null
+    let hasSkippedTime = null
     before(async () => {
         fdTmp = buildFdTmp('wallClock') //只供cfg.root(各案斷言不建資料夾), after刪除
         let m = await import('../src/util/wallClock.mjs').catch(() => ({})) //動態匯入: 修前版無此模組時各案各自紅(不使整檔載入失敗)
         wallClockKindOf = m.wallClockKindOf
         chkWallClockBound = m.chkWallClockBound
+        hasSkippedTime = m.hasSkippedTime
     })
     after(() => {
         fs.rmSync(fdTmp, { recursive: true, force: true })
@@ -108,6 +112,30 @@ describe('wallClock(訓練期等牆鐘界線落在空窗或重複之小時者拒
         for (let [t, tz] of [['2026-01-01T00:00:00', 'Bad/Zone'], ['2026-01-01T00:00:00', ''], ['x', 'UTC'], ['2026-02-30T00:00:00', 'UTC'], ['2026-01-01 00:00:00', 'UTC'], ['2026-01-01', 'UTC'], ['2026-01-01T00:00:00.123', 'UTC'], ['2026-11-01', 'America/New_York']]) {
             assert.strictEqual(wallClockKindOf(t, tz), 'invalid', `${tz} ${t}`) //K1 無效
         }
+    })
+
+    it('K8 hasSkippedTime: 只查有時差變更之日, 結果同逐一判定(紐約、倫敦、豪勳爵島〔半小時〕、聖保羅〔午夜之空窗〕、多倫多1919年〔空窗跨午夜〕、薩摩亞〔整日之空窗〕、台北、UTC); 空陣列為否', () => {
+        let labels = (day0, nDay, stepMin) => Array.from({ length: nDay * 1440 / stepMin }, (v, i) => new Date(Date.parse(`${day0}T00:00:00Z`) + i * stepMin * 60000).toISOString().slice(0, 19))
+        for (let [timeZone, day0, nDay, nSkip] of [
+            ['America/New_York', '2023-01-01', 730, 4],
+            ['Europe/London', '2023-01-01', 730, 4],
+            ['Australia/Lord_Howe', '2023-01-01', 730, 2],
+            ['America/Sao_Paulo', '2017-06-01', 730, 4],
+            ['America/Toronto', '1919-03-20', 20, 2],
+            ['Pacific/Apia', '2011-12-20', 20, 48],
+            ['Asia/Taipei', '2023-01-01', 730, 0],
+            ['UTC', '2023-01-01', 730, 0],
+        ]) {
+            let ts = labels(day0, nDay, 30)
+            let skipped = ts.filter((t) => wallClockKindOf(t, timeZone) === 'skipped')
+            assert.equal(skipped.length, nSkip, timeZone)
+            assert.equal(hasSkippedTime(ts, timeZone), nSkip > 0, timeZone)
+            assert.equal(hasSkippedTime(ts.filter((t) => !skipped.includes(t)), timeZone), false, timeZone)
+            for (let t of skipped) {
+                assert.equal(hasSkippedTime([ts[0], t], timeZone), true, `${timeZone} ${t}`)
+            }
+        }
+        assert.equal(hasSkippedTime([], 'UTC'), false)
     })
 
     it('K2 normalizeCfg: 各界線欄位 × 紐約／倫敦之空窗與重複之小時(首秒與末秒) × 週期1hr、30m皆以固定訊息拒收(不含輸入值); 邊界前後1秒照常通過', () => {

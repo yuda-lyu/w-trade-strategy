@@ -1,6 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import normalizeCfg from '../src/cfg.mjs'
 import { listJsonKeys, countJson, removeEmptyArrayJsons } from '../src/util/fsx.mjs'
 import { commitBasis, readBasis } from '../src/util/basis.mjs'
@@ -296,13 +297,19 @@ describe('fsSite(檔案系統類站點改用wsemi既有函數)', function() {
         it('TS-45 改名覆蓋之目標被換成資料夾: 以固定訊息拋出(只帶錯誤碼, 不含路徑與原生訊息; 原本重試至用盡後拋原生EPERM/EISDIR訊息), 保護檔與暫存檔皆不留', function() {
             let fd = newFd('lock-dir')
             fs.writeFileSync(lockOf(fd), JSON.stringify({ pid: 4242, token: 'stale', at: 'x' }), 'utf8')
+            let fdRef = newFd('lock-dir-ref')
+            fs.writeFileSync(path.resolve(fdRef, 'a'), 'a', 'utf8')
+            fs.mkdirSync(path.resolve(fdRef, 'b'))
+            let { error } = fsRenameFileSafe(path.resolve(fdRef, 'a'), path.resolve(fdRef, 'b'), { overwrite: true, retries: 5 })
+            assert.ok(error, '前提: 目標為資料夾者被拒')
+            let code = error.code || 'unknown' //所裝wsemi對同一情形所帶之錯誤碼(回說明字串之版本無)
             let t0 = Date.now()
             assert.throws(() => withKill('ESRCH', () => acquireRecomputeLock(fd, {}, {
                 beforeReplace: () => {
                     fs.rmSync(lockOf(fd)) //鎖檔改為同名資料夾(模擬判定後被換成他物)
                     fs.mkdirSync(lockOf(fd))
                 },
-            })), (e) => e.message === 'invalid fdReport: must allow replacing the lock file recompute.lock (unknown)' && !e.message.includes(fd))
+            })), (e) => e.message === `invalid fdReport: must allow replacing the lock file recompute.lock (${code})` && !e.message.includes(fd))
             assert.ok(Date.now() - t0 < 700, `資料夾目標立即拒絕而不重試(耗時${Date.now() - t0}ms)`)
             assert.deepStrictEqual(leftovers(fd), [])
             assert.ok(fs.statSync(lockOf(fd)).isDirectory()) //不動該資料夾
@@ -319,6 +326,27 @@ describe('fsSite(檔案系統類站點改用wsemi既有函數)', function() {
                 assert.ok(!err.message.includes('native'), code)
                 assert.strictEqual(n, nWant, `${code} 改名之嘗試次數`)
                 assert.deepStrictEqual(leftovers(fd), [], code)
+            }
+        })
+
+        it('TS-22 接手當機所遺之保護檔時改名失敗: 錯誤碼不屬占用類者以固定訊息帶錯誤碼拋出而不報為他行程正接手, 占用類者照舊報為使用中; 鎖檔與保護檔皆不動', function() {
+            this.timeout(30000)
+            let raw = JSON.stringify({ pid: 4242, token: 'stale', at: 'x' })
+            for (let [code, busy] of [['EXDEV', false], ['ENOSPC', false], [undefined, false], ['EPERM', true], ['EBUSY', true], ['EACCES', true]]) {
+                let fd = newFd(`lock-guard-rn-${code}`)
+                fs.writeFileSync(lockOf(fd), raw, 'utf8')
+                fs.writeFileSync(`${lockOf(fd)}.takeover`, raw, 'utf8')
+                let { n, err } = renameFails((a, b) => a.endsWith('.tmp') && path.basename(b) === 'recompute.lock.takeover', code, () => withKill('ESRCH', () => acquireRecomputeLock(fd)))
+                assert.ok(n > 0, `前提: 接手保護檔時之改名確有失敗 ${code}`)
+                if (busy) {
+                    assert.ok(err !== null && err.message.includes('他行程正接手殘留鎖檔'), `${code} ${err && err.message}`)
+                }
+                else {
+                    assert.strictEqual(err !== null && err.message, `invalid fdReport: must allow replacing the lock file recompute.lock (${code ?? 'unknown'})`, code)
+                }
+                assert.ok(!err.message.includes('native') && !err.message.includes(fd), code)
+                assert.deepStrictEqual(fs.readdirSync(fd).sort(), ['recompute.lock', 'recompute.lock.takeover'], code)
+                assert.deepStrictEqual([lockOf(fd), `${lockOf(fd)}.takeover`].map((f) => fs.readFileSync(f, 'utf8')), [raw, raw], code)
             }
         })
 

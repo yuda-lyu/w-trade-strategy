@@ -1,16 +1,21 @@
+import path from 'path'
 import get from 'lodash-es/get.js'
 import map from 'lodash-es/map.js'
 import round from 'lodash-es/round.js'
+import cdbl from 'wsemi/src/cdbl.mjs'
 import rang from 'wsemi/src/rang.mjs'
-import isearr from 'wsemi/src/isearr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import isnum from 'wsemi/src/isnum.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { makeOtt } from '../util/ott.mjs'
 import pathOptOf from '../util/chkPath.mjs'
+import { readJsonState } from '../util/fsx.mjs'
+import readOhlc from '../data/readOhlc.mjs'
 import { fpCacheOf } from '../cache/buildCache.mjs'
+import { isTp, readCache } from '../cache/readCache.mjs'
 import { barTimeOf } from '../cfg.mjs'
 import { readAssm } from './calcOrdersStability.mjs'
 
@@ -45,63 +50,61 @@ let assmDefaultOf = (barsPerDay) => ({
 })
 
 
+//readNums, 讀取選項之數值陣列: undefined、null與空陣列為未給, 回傳def; 給了須為陣列且各元素皆通過isValid(陣列之空洞與null為無效元素), 否則throw固定訊息, 不改用預設; 數字字串轉為數值
+let readNums = (rd, key, isValid, desc, def) => {
+    let vs = rd.strict(key, [], (v) => Array.isArray(v) && Array.from(v).every((x) => isValid(x)), desc)
+    return vs.length > 0 ? map(vs, cdbl) : def
+}
+
+
 /**
- * 組出普測(單因子/雙因子)之共用設定(可結構化複製, 經workerData注入worker)
+ * 讀取普測(sweepSingle、sweepPairs)之共用設定與快取之時間範圍(後者只供主程序於清空輸出夾之前確認輸入，不傳給worker)
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
- * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.fpCache] 輸入先觸快取檔路徑，預設cfg.fds.cache/cacheKLinesTpSl.json(給了而非字串或含NUL字元即throw)
- * @param {Array} [opt.tpsls=[4,5,6,7,8,9,10]] 輸入止盈止損百分比陣列(tp=sl)，各元素須為正數(數值或數字字串)，否則throw `invalid opt.tpsls: must be an array of positive numbers`
- * @param {Array} [opt.thsLong] 輸入做多門檻陣列，預設0~2切10段
- * @param {Array} [opt.thsShort] 輸入做空門檻陣列，預設-2~0切10段
- * @param {Object} [opt.assm] 輸入穩定度gate門檻之覆寫物件，須為一般物件(只讀自有屬性)，逐鍵檢測：各鍵之型別與範圍見calcOrdersStability之opt，無效之鍵取assmDefaultOf(依每日根數換算)之該鍵預設，不拋錯；不屬於assmDefaultOf之13個鍵者不轉入sc.assm(原本: `{ ...預設, ...opt.assm }`整份展開，無效值與不認得之鍵原樣進入sc.assm與worker；不足: 步長0使滾動窗迴圈不前進而卡死，數字字串以字串相加，函式值使結構化複製失敗；使用方須配合: 於opt.assm傳入有限之數值，勿以Infinity表不限)
- * @returns {Object} 回傳普測設定物件，cfg.settings含unit(基礎單位)時另含unit鍵，cfg.timeBasis有給時另含barTime鍵({intervalSec,timeBasis}，見barTimeOf)；cfg.settings之uIni、uTrade(給unit時不檢)須為正數、rFee須為非負數(數值或數字字串，只檢不轉型)，否則throw `invalid cfg.settings.<名稱>: must be …`
+ * @param {Object} [opt={}] 輸入設定物件，預設{}，見sweepCfgOf
+ * @returns {Object} 回傳{sc,nameCache,times}，sc為普測設定物件(見sweepCfgOf)，nameCache為快取之來源名稱('cfg.fds.cache'或'opt.fpCache'；訊息用)，times為快取所含各K線之時間字串陣列；錯誤同sweepCfgOf
  * @example
  * need test in nodejs.
  *
- * let sc = sweepCfgOf(cfg, { tpsls: [5, 7] })
- * console.log(sc.exitCut, sc.tpsls)
+ * let { sc, nameCache, times } = readSweepBase(cfg)
+ * console.log(sc.tpsls, nameCache, times.length)
  */
-let sweepCfgOf = (cfg, opt = {}) => {
+let readSweepBase = (cfg, opt = {}) => {
 
     if (!cfg.train) {
         throw new Error(`cfg.train未給, 普測須以訓練期為等效年化基準`)
     }
 
-    let fpCache = pathOptOf(get(opt, 'fpCache'), 'opt.fpCache', 'file')
+    //rd, 全部選項皆嚴格讀取(K3例外: 決定掃描範圍與結果而其後會清空輸出夾, 給了而無效即throw, 不改用預設); opt給了而不是一般物件者於首次讀取即throw
+    let rd = getOptReader('w-trade-strategy sweepCfgOf', opt)
+
+    let fpCache = pathOptOf(rd.strict('fpCache', null, () => true, 'a file path string'), 'opt.fpCache', 'file')
+    let nameCache = 'opt.fpCache'
     if (fpCache === null) {
         fpCache = fpCacheOf(cfg)
+        nameCache = 'cfg.fds.cache'
     }
 
     //ott, 時間函數(cfg.timeZone無效即拋, 先於查檔)
     let ott = makeOtt(cfg.timeZone)
 
-    if (!fsIsFile(fpCache)) {
+    //tpsls, 止盈止損候選(未給為null, 於讀快取後取其全部比例); thsLong、thsShort, 門檻候選; assm, 穩定度gate門檻之覆寫物件(其內逐鍵檢測, 見下)
+    let tpsls = readNums(rd, 'tpsls', isTp, 'an array of positive numbers', null)
+    let thsLong = readNums(rd, 'thsLong', isenum, 'an array of numbers', map(rang(0, 2, 10), (v) => round(v, 1)))
+    let thsShort = readNums(rd, 'thsShort', isenum, 'an array of numbers', map(rang(-2, 0, 10), (v) => round(v, 1)))
+    let assm = rd.strict('assm', null, isPlainObj, 'an object')
+
+    //combos, 快取所建之止盈止損比例與方向, 與所檢核之內容之雜湊
+    let combos = readCache(fpCache, nameCache)
+    if (combos === null) {
         throw new Error(`尚無先觸快取檔[${fpCache}], 請先執行buildCache`)
     }
+    let { tps, modes, hash, times } = combos
 
     let barsPerDay = 86400 / cfg.intervalSec
 
-    let tpsls = get(opt, 'tpsls', null)
-    if (!isearr(tpsls)) {
-        tpsls = [4, 5, 6, 7, 8, 9, 10]
-    }
-    let thsLong = get(opt, 'thsLong', null)
-    if (!isearr(thsLong)) {
-        thsLong = map(rang(0, 2, 10), (v) => round(v, 1))
-    }
-    let thsShort = get(opt, 'thsShort', null)
-    if (!isearr(thsShort)) {
-        thsShort = map(rang(-2, 0, 10), (v) => round(v, 1))
-    }
-
-    //check, 策略settings之數值欄(w-trade-backtest >= 1.1.43於重放時檢測: uIni、uTrade、rTakeProfit、rStopLoss須正數, rFee非負)與止盈止損候選, 不合即throw(先於任何計算與寫檔; 只檢不轉型, 合法之輸入與既有逐位相同)
-    for (let tpsl of tpsls) {
-        if (!isenum(tpsl, { gt: 0 })) {
-            throw new Error(`invalid opt.tpsls: must be an array of positive numbers`)
-        }
-    }
+    //check, 策略settings之數值欄(w-trade-backtest >= 1.1.43於重放時檢測: uIni、uTrade、rTakeProfit、rStopLoss須正數, rFee非負), 不合即throw(先於任何計算與寫檔; settings只檢不轉型, 合法之輸入與既有逐位相同)
     for (let k of isobj(cfg.settings.unit) ? ['uIni'] : ['uIni', 'uTrade']) { //給unit時每單名義依基礎單位, 不讀uTrade(同回測套件不檢)
         if (!isenum(cfg.settings[k], { gt: 0 })) {
             throw new Error(`invalid cfg.settings.${k}: must be a positive number`)
@@ -111,10 +114,18 @@ let sweepCfgOf = (cfg, opt = {}) => {
         throw new Error(`invalid cfg.settings.rFee: must be a non-negative number`)
     }
 
+    //tpsls, 未給者取快取之全部比例; 給了者須皆在快取內
+    if (tpsls === null) {
+        tpsls = tps
+    }
+    if (!tpsls.every((tpsl) => tps.includes(tpsl))) {
+        throw new Error(`invalid opt.tpsls: must be percentages built by buildCache with opt.tps`)
+    }
+
     //barTime, 時間口徑(cfg.timeBasis有給時為{intervalSec,timeBasis}, 接於策略settings之末並交給calcOrdersSummarySimple; 未給時無此鍵)
     let barTime = barTimeOf(cfg)
 
-    return {
+    let sc = {
         name: cfg.name,
         symbol: cfg.symbol,
         interval: cfg.interval,
@@ -123,6 +134,8 @@ let sweepCfgOf = (cfg, opt = {}) => {
         timeZone: cfg.timeZone,
         tr: { ts: cfg.train.timeStart, te: cfg.train.timeEnd },
         exitCut: ott(ott(cfg.train.timeEnd).valueOf() + cfg.intervalSec * 1000).format('YYYY-MM-DDTHH:mm:ss'), //訓練窗出場裁切點=訓練期終點之下一根(終點之epoch毫秒加每根秒數, 再轉回cfg.timeZone之牆鐘標籤; 與主機時區無關; 日光節約結束之重疊標籤以較早之時刻辨識, 故終點落在重複之小時內者下一根之標籤可與終點相同或更早(每根短於1小時); 終點落在空窗者往後推移, 見README〈限制與注意〉)
+        tps,
+        modes,
         tpsls,
         thsLong,
         thsShort,
@@ -132,11 +145,37 @@ let sweepCfgOf = (cfg, opt = {}) => {
         rFee: cfg.settings.rFee,
         ...(isobj(cfg.settings.unit) ? { unit: cfg.settings.unit } : {}), //基礎單位(給cfg.settings.unit時才有此鍵)
         ...(barTime !== null ? { barTime } : {}), //時間口徑(給cfg.timeBasis時才有此鍵)
-        assm: readAssm(getOptReader('w-trade-strategy sweepCfgOf', opt).read('assm'), assmDefaultOf(barsPerDay), 'w-trade-strategy sweepCfgOf opt.assm'), //逐鍵檢測, 無效取該鍵之預設(依每日根數換算); 不認得之鍵不轉出
+        assm: readAssm(assm, assmDefaultOf(barsPerDay), 'w-trade-strategy sweepCfgOf opt.assm'), //逐鍵檢測, 無效取該鍵之預設(依每日根數換算); 不認得之鍵不轉出
         fpCache,
+        hashCache: hash,
         barsPerDay,
     }
+
+    return { sc, nameCache, times }
 }
+
+
+/**
+ * 組出普測(單因子/雙因子)之共用設定(可結構化複製, 經workerData注入worker)
+ *
+ * 掃描之止盈止損比例與方向只取自先觸快取檔所建者：快取沒有之組合無從得知是否觸發。故須先以buildCache建置所要之opt.tps與opt.modes
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
+ * @param {Object} [opt={}] 輸入設定物件，預設{}(undefined與null為未給)；給了而不是一般物件者throw `invalid opt: must be a readable object`；各選項給了而無效者一律throw固定訊息，不改用預設(決定掃描範圍與結果，且普測其後會清空輸出夾)
+ * @param {String} [opt.fpCache] 輸入先觸快取檔路徑，預設cfg.fds.cache/cacheKLinesTpSl.json(給了而非字串或含NUL字元即throw；不存在或不是檔案者throw須先執行buildCache之訊息，讀不到其狀態或內容者〔權限、占用等〕throw `can not read a folder of the work root`、系統錯誤碼於err.code；內容經完整檢核〔見readCache〕，不是buildCache所寫者整檔拒絕，throw `invalid opt.fpCache: must be a cache file written by buildCache`，用預設路徑者之名稱為cfg.fds.cache)
+ * @param {Array} [opt.tpsls] 輸入止盈止損百分比陣列(tp=sl)，預設為先觸快取檔所建之全部比例(由小到大；即buildCache之opt.tps)，可含小數(如4.5)；undefined、null與空陣列為未給，給了須為陣列且各元素為正數(數值或數字字串，數字字串轉為數值)，否則throw `invalid opt.tpsls: must be an array of positive numbers`；任一元素不在快取者throw `invalid opt.tpsls: must be percentages built by buildCache with opt.tps`
+ * @param {Array} [opt.thsLong] 輸入做多門檻陣列，預設0~2切10段；undefined、null與空陣列為未給，給了須為陣列且各元素為有限數值(數值或數字字串，數字字串轉為數值)，否則throw `invalid opt.thsLong: must be an array of numbers`
+ * @param {Array} [opt.thsShort] 輸入做空門檻陣列，預設-2~0切10段；檢核同opt.thsLong(訊息之名稱為opt.thsShort)
+ * @param {Object} [opt.assm] 輸入穩定度gate門檻之覆寫物件，給了須為一般物件(只讀自有屬性)，否則throw `invalid opt.assm: must be an object`；其內逐鍵檢測：各鍵之型別與範圍見calcOrdersStability之opt，無效之鍵取assmDefaultOf(依每日根數換算)之該鍵預設，不拋錯；不屬於assmDefaultOf之13個鍵者不轉入sc.assm(原本: `{ ...預設, ...opt.assm }`整份展開，無效值與不認得之鍵原樣進入sc.assm與worker；不足: 步長0使滾動窗迴圈不前進而卡死，數字字串以字串相加，函式值使結構化複製失敗；使用方須配合: 於opt.assm傳入有限之數值，勿以Infinity表不限)
+ * @returns {Object} 回傳普測設定物件，tpsls為本次掃描之比例，tps與modes為快取所建之全部比例與方向(sweepSingle只掃描modes內之方向)，hashCache為所檢核之快取檔內容之雜湊(worker載入時以之核對為同一份，見loadCheckedCache)；cfg.settings含unit(基礎單位)時另含unit鍵，cfg.timeBasis有給時另含barTime鍵({intervalSec,timeBasis}，見barTimeOf)；cfg.settings之uIni、uTrade(給unit時不檢)須為正數、rFee須為非負數(數值或數字字串，只檢不轉型)，否則throw `invalid cfg.settings.<名稱>: must be …`
+ * @example
+ * need test in nodejs.
+ *
+ * let sc = sweepCfgOf(cfg, { tpsls: [5, 7] })
+ * console.log(sc.exitCut, sc.tpsls)
+ */
+let sweepCfgOf = (cfg, opt = {}) => readSweepBase(cfg, opt).sc
 
 
 /**
@@ -199,5 +238,88 @@ let eqYrOf = (summary) => {
 }
 
 
-export { assmDefaultOf, sweepCfgOf, sweepNumOptsOf, eqYrOf }
+/**
+ * 取普測(sweepSingle、sweepPairs)之工作全部失敗時之錯誤物件
+ *
+ * 訊息固定，不含原因；第一個失敗之原因(工作執行緒回報之字串，同parfor所印者)置於err.cause
+ *
+ * @function
+ * @param {String} name 輸入函數名稱(程式常數)
+ * @param {String} reason 輸入第一個失敗之原因
+ * @returns {Error} 回傳錯誤物件
+ * @example
+ *
+ * let err = errAllFailed('sweepSingle', 'Error: invalid price')
+ * console.log(err.message, '|', err.cause)
+ * // => can not run sweepSingle: every job failed | Error: invalid price
+ *
+ */
+let errAllFailed = (name, reason) => new Error(`can not run ${name}: every job failed`, { cause: reason })
+
+
+/**
+ * 普測(sweepSingle、sweepPairs)於清空輸出夾之前確認快取可用: 訓練窗內之每一根價格K線皆須在先觸快取內(缺少者其觸發與否無從得知，照跑會以較短之期間重寫整個策略庫而不報錯)
+ *
+ * 依序：
+ *   1. 讀取價格K線檔(見readOhlc)；訓練窗內沒有任何K線者throw `invalid cfg.fds.ohlc: must hold K-lines within the training window (cfg.train)`
+ *   2. 用buildCache之預設位置者，核對meta/cache.json所記之K線檔雜湊與現有者相同，不同者(建快取之後K線檔已改變)throw `invalid <名稱>: must be built from the current K-line file; run buildCache again`；沒有紀錄或先前版本之紀錄(沒有雜湊)者不核對，紀錄讀不到者throw `can not read meta/cache.json`(系統錯誤碼於err.code)；自訂位置者沒有紀錄，不核對
+ *   3. 訓練窗內有任一根不在快取者throw `invalid <名稱>: must contain every K-line of the training window (cfg.train); run buildCache again`
+ * 名稱為所用之來源(cfg.fds.cache或opt.fpCache)
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @param {Object} base 輸入readSweepBase之回傳物件
+ * @returns {undefined} 無回傳
+ * @example
+ * need test in nodejs.
+ *
+ * chkSweepCache(cfg, readSweepBase(cfg))
+ */
+let chkSweepCache = (cfg, { sc, nameCache, times }) => {
+    let ohlc = readOhlc(cfg)
+    let ts = ohlc.times.filter((t) => t >= sc.tr.ts && t <= sc.tr.te)
+    if (ts.length === 0) {
+        throw new Error('invalid cfg.fds.ohlc: must hold K-lines within the training window (cfg.train)')
+    }
+    if (path.resolve(sc.fpCache) === fpCacheOf(cfg)) {
+        let { data } = readJsonState(path.resolve(cfg.fds.meta, 'cache.json'), 'can not read meta/cache.json')
+        let hash = get(data, 'hashOhlc', null)
+        if (isestr(hash) && hash !== ohlc.hash) {
+            throw new Error(`invalid ${nameCache}: must be built from the current K-line file; run buildCache again`)
+        }
+    }
+    let has = new Set(times)
+    if (!ts.every((t) => has.has(t))) {
+        throw new Error(`invalid ${nameCache}: must contain every K-line of the training window (cfg.train); run buildCache again`)
+    }
+}
+
+
+/**
+ * 普測於清空輸出夾之前確認因子可用: 本次所用之因子於訓練窗內皆沒有值者throw `invalid cfg.fds.param: must hold factor values within the training window (cfg.train)`(照跑會以0筆重寫整個策略庫而不報錯)；只有部分因子沒有值者通過
+ *
+ * @function
+ * @param {Array} arrs 輸入各因子於訓練窗內之序列[{time,param}]之陣列
+ * @returns {undefined} 無回傳
+ * @example
+ *
+ * chkFactorValues([[], [{ time: '2023-01-01T00:00:00', param: 0.5 }]])
+ *
+ * try {
+ *     chkFactorValues([[], [{ time: '2023-01-01T00:00:00', param: null }]])
+ * }
+ * catch (err) {
+ *     console.log(err.message)
+ * }
+ * // => invalid cfg.fds.param: must hold factor values within the training window (cfg.train)
+ *
+ */
+let chkFactorValues = (arrs) => {
+    if (!arrs.some((arr) => arr.some((v) => isnum(v.param)))) { //有效值之判定同各worker
+        throw new Error('invalid cfg.fds.param: must hold factor values within the training window (cfg.train)')
+    }
+}
+
+
+export { assmDefaultOf, readSweepBase, sweepCfgOf, sweepNumOptsOf, eqYrOf, errAllFailed, chkSweepCache, chkFactorValues }
 export default sweepCfgOf

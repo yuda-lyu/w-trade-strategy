@@ -9,7 +9,7 @@ import calcLevelNumTrade from 'w-trade-solve/src/calcLevelNumTrade.mjs'
 import createPipeline from '../src/createPipeline.mjs'
 import normalizeCfg from '../src/cfg.mjs'
 import makeFastEngine from '../src/solve/fastEngine.mjs'
-import { solveFwdOf, chkOml, prepareSolve, runRound } from '../src/solve/solveRound.mjs'
+import { solveFwdOf, thOptsOf, chkOml, prepareSolve, runRound } from '../src/solve/solveRound.mjs'
 import { checkInvariant, optFnOf } from '../src/recompute/recomputeStrategies_core.mjs'
 import { makeOtt } from '../src/util/ott.mjs'
 import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
@@ -232,17 +232,22 @@ describe('interval(每根時長、時間口徑與求解新選項之接線)', fun
         assert.strictEqual(readLib(pl.cfg.fds.strategies).length, 0)
     })
 
-    it('求解之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null與undefined)即原樣轉傳(含非陣列與空陣列; 不改為「非空陣列才轉傳」): 求解套件對無效值拋錯而原樣上拋, 不寫入策略', async function() {
+    it('求解之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null、undefined與空陣列)即原樣轉傳(含非陣列與元素無效者; 不改為「有效者才轉傳」): 求解套件對無效值拋錯而原樣上拋, 不寫入策略; 空陣列為未給(同普測之tpsls、thsLong、thsShort), 照預設求解', async function() {
         this.timeout(60000)
-        assert.deepStrictEqual(solveFwdOf({ thsTp: 'x', thsSl: [], thsCond: [-1, 1], levelNumTradeBounds: null, thEqYr: 0.1 }), { thsTp: 'x', thsSl: [], thsCond: [-1, 1] })
+        assert.deepStrictEqual(solveFwdOf({ thsTp: 'x', thsSl: [], thsCond: [-1, 1], levelNumTradeBounds: null, thEqYr: 0.1 }), { thsTp: 'x', thsCond: [-1, 1] })
         assert.deepStrictEqual(solveFwdOf({ thsTp: 0, thsSl: undefined }), { thsTp: 0 })
+        assert.deepStrictEqual(solveFwdOf({ thsTp: [], thsSl: [], thsCond: [], levelNumTradeBounds: [] }), {})
+        assert.deepStrictEqual(solveFwdOf({ thsTp: [null], thsSl: { length: 0 }, thsCond: '', levelNumTradeBounds: false }), { thsTp: [null], thsSl: { length: 0 }, thsCond: '', levelNumTradeBounds: false })
         assert.deepStrictEqual(solveFwdOf({}), {})
         let pl = await mkRoot('badtp2')
         let base = { ...quick, mode: 'long', maxRounds: 1 }
         await assert.rejects(pl.solve({ ...base, thsTp: '3' }), /opt\.thsTp/) //非陣列
-        await assert.rejects(pl.solve({ ...base, thsSl: [] }), /opt\.thsSl/) //空陣列
+        await assert.rejects(pl.solve({ ...base, thsSl: [0, 3] }), /opt\.thsSl/) //元素無效
         await assert.rejects(pl.solve({ ...base, thsTp: 5 }), /opt\.thsTp/)
         assert.strictEqual(readLib(pl.cfg.fds.strategies).length, 0)
+        let seed = 7
+        let r = await pl.solve({ ...base, seed, thsTp: [], thsSl: [], thsCond: [], levelNumTradeBounds: [] })
+        assert.deepStrictEqual([r.state, r.errors], ['done', []])
     })
 
     it('oml不得覆寫口徑鍵(主控裁定): oml含thsCond、levelNumTradeBounds、intervalSec、timeBasis者(含值為undefined者)於建立求解器時即throw固定訊息(不含輸入值), 先於任何建夾與寫檔(策略庫夾不出現、meta/basis.json不變); in-process、workers 1與直接呼叫runRound皆同; 其餘oml鍵(Np等)、null、未給照常', async function() {
@@ -288,6 +293,59 @@ describe('interval(每根時長、時間口徑與求解新選項之接線)', fun
         let st = await pl.solve({ ...quick, ...untilOne, mode: 'long', thsCond: [0.5, 1, 1.5] })
         assert.ok(st.nStrategies >= 1)
         assert.deepStrictEqual(JSON.parse(fs.readFileSync(fpBasis, 'utf8')).solve.thsCond, [0.5, 1, 1.5])
+    })
+
+    it('oml只收最佳化演算法設定: runRound交給estimFinder之鍵凡屬口徑、範圍、回呼者(含訓練期之timeStart、timeEnd), 於createSolver、prepareSolve、runRound皆拒(有opt.<鍵>者訊息指向之, 其餘為保留鍵; 含值為undefined者), 先於建夾與任何取值; 不影響工作根', async function() {
+        this.timeout(60000)
+        //spec(規則帳本TS-25): 凡不是最佳化演算法設定者一律拒絕; 可放oml者為演算法之選擇與其參數(methodOml、random、Np等)
+        let byOpt = ['thsCond', 'levelNumTradeBounds', 'intervalSec', 'timeBasis', 'mode', 'comps', 'funFilterKeysNorm', 'funFilterKeysIndex', 'funFilterKeysVolumn', 'thsTp', 'thsSl', 'thNumTrade', 'thRWin', 'thREquivalentCumuProfitOrLossFinalNormYear', 'useShowLog']
+        let reserved = ['timeStart', 'timeEnd', 'uIni', 'unit', 'funRunStrategyCustom', 'useRunStrategyBeforeSave', 'funRunStrategyCustomBeforeSave', 'provideData']
+        let algo = ['methodOml', 'random']
+        //前提: 上列三組即runRound交給estimFinder之全部鍵(掃描其原始碼與所併入之兩個函數之回傳; 新增交付之鍵而未分類者於此轉紅)
+        let src = fs.readFileSync(new URL('../src/solve/solveRound.mjs', import.meta.url), 'utf8')
+        let body = src.slice(src.indexOf('let runRound = async'))
+        let i0 = body.indexOf('    let o = {')
+        let lit = body.slice(i0, body.indexOf('\n    }', i0))
+        let handed = new Set([
+            ...[...lit.matchAll(/^ {8}(\w+)[:,]/gm)].map((m) => m[1]),
+            ...[...body.matchAll(/\bo\.(\w+) = /g)].map((m) => m[1]),
+            ...Object.keys(solveFwdOf({ thsTp: 1, thsSl: 1, thsCond: 1, levelNumTradeBounds: 1 })),
+            ...Object.keys(thOptsOf({ thNumTrade: 1, thRWin: 1, thEqYr: 1 })),
+        ])
+        assert.deepStrictEqual([...handed].sort(), [...byOpt, ...reserved, ...algo].sort())
+        assert.strictEqual((body.match(/Object\.assign\(o, /g) || []).length, 2) //併入者只有上列兩個函數
+
+        let pl = await mkRoot('oml2')
+        let files = () => fs.readdirSync(pl.cfg.root, { recursive: true }).sort()
+        let f0 = files()
+        let prep = { comps: ['2,0,0'], fdStrategies: pl.cfg.fds.strategies }
+        let probe = 'probe5521'
+        let nRandom = 0
+        let random = () => {
+            nRandom++
+            return 0.5
+        }
+        for (let [ks, msgOf] of [
+            [byOpt, (k) => `invalid opt.oml.${k}: must be given as opt.${k}`],
+            [reserved, (k) => `invalid opt.oml.${k}: must not be given (reserved by the solver)`],
+        ]) {
+            for (let k of ks) {
+                for (let v of [probe, undefined]) {
+                    let o = { ...quick, maxRounds: 1, oml: { ...quick.oml, [k]: v } }
+                    let ok = (e) => e.message === msgOf(k)
+                    assert.throws(() => chkOml(o), ok, k)
+                    assert.throws(() => pl.createSolver(o), ok, k)
+                    await assert.rejects(prepareSolve(pl.cfg, o), ok, k)
+                    await assert.rejects(runRound(pl.cfg, { ...o, random }, prep), ok, k)
+                }
+            }
+        }
+        assert.strictEqual(nRandom, 0)
+        assert.deepStrictEqual(files(), f0) //未建策略庫夾、未寫任何檔
+        //可放oml者照常: 演算法之選擇與參數
+        for (let oml of [{ ...quick.oml, methodOml: 'RGA' }, { ...quick.oml, random: Math.random }, { Np: 6 }]) {
+            assert.doesNotThrow(() => chkOml({ ...quick, oml }))
+        }
     })
 
     it('根數為本(端到端): 同一串K線以4hr與1day計, 內建目錄全算之鍵數同為1160(874 + 方向改變法16 + 動能、波動延伸、下跌統計、主動買賣量流270)、標籤依根數 × 每根時長一一對應(門檻標籤不變)、各序列逐值相同', async function() {

@@ -6,11 +6,14 @@
 //  key 命名由 w-data-trade dataConvert 決定: `${cointpe}_${keyKind}_${keyIn||'none'}_${keyOut}_${method}_${period}`
 //  index 側之 optMethod 預設值為 ETH 之率定值; buildParams 預設會以 w-data-trade dataCalibrate 對新幣種重新校正(以 price 側同名 keyOut 為參考), 結果凍結於 meta
 //  各 calc 之週期表之值為根數(根數為本; w-data-trade >= 1.0.50), 標籤以每根 4hr 寫定(1day = 6 根 …); buildParams 於每次呼叫併入 intervalSec(= cfg.intervalSec, 每根 K 線之秒數), 其他 interval 之根數不變、期別標籤 = 根數 × 每根秒數(1hr 之 6 根為 6hr; 見 README §4 K 線週期)
+import isenum from 'wsemi/src/isenum.mjs'
 import diviProt from 'w-data-trade/src/diviProt.mjs'
 
 
 /**
  * 由成交量欄位擴增volumn/volumnBuy/volumnSell/volumnDiff/vbr/vsr/vdr七欄(供price_vbs定義之取值類method使用)
+ *
+ * volumn與volumnBuy為來源欄之原值；二者任一為缺值(null、undefined、空字串與其他不能轉為有限數者；數字字串不是缺值)時，由二者相減、相除所得之其餘五欄皆為null，不當0計算
  *
  * @function
  * @param {Object} v 輸入K線物件(須含Volumn與TakerBuyBaseAssetVolume)
@@ -21,19 +24,24 @@ import diviProt from 'w-data-trade/src/diviProt.mjs'
  * console.log(v.volumnSell, v.volumnDiff, v.vbr, v.vsr, v.vdr)
  * // => 400 200 0.6 0.4 0.2
  *
+ * let w = funAddKeysInVbs({ Volumn: 1000, TakerBuyBaseAssetVolume: null })
+ * console.log(w.volumn, w.volumnSell, w.volumnDiff, w.vbr)
+ * // => 1000 null null null
+ *
  */
 let funAddKeysInVbs = (v) => {
     let volumn = v.Volumn
     let volumnBuy = v.TakerBuyBaseAssetVolume
-    let volumnSell = volumn - volumnBuy
-    let volumnDiff = volumnBuy - volumnSell
+    let ok = isenum(volumn) && isenum(volumnBuy) //任一為缺值者無從計算, 其餘各欄記為null(直接相減時null與空字串會成為0)
+    let volumnSell = ok ? volumn - volumnBuy : null
+    let volumnDiff = ok ? volumnBuy - volumnSell : null
     v.volumn = volumn
     v.volumnBuy = volumnBuy
     v.volumnSell = volumnSell
     v.volumnDiff = volumnDiff
-    v.vbr = diviProt(volumnBuy, volumn) //volumnBuy/volumn
-    v.vsr = diviProt(volumnSell, volumn) //volumnSell/volumn
-    v.vdr = diviProt(volumnDiff, volumn) //volumnDiff/volumn
+    v.vbr = ok ? diviProt(volumnBuy, volumn) : null //volumnBuy/volumn
+    v.vsr = ok ? diviProt(volumnSell, volumn) : null //volumnSell/volumn
+    v.vdr = ok ? diviProt(volumnDiff, volumn) : null //volumnDiff/volumn
     return v
 }
 

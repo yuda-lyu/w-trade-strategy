@@ -22,6 +22,7 @@ import { makeOtt } from '../util/ott.mjs'
 import { readJsonOr, writeJson, nowIso } from '../util/fsx.mjs'
 import { INTERVAL_SEC_DEFAULT, rawKeyOf } from '../cfg.mjs'
 import { checkBasis } from '../util/basis.mjs'
+import { hasSkippedTime } from '../util/wallClock.mjs'
 
 
 /**
@@ -344,6 +345,7 @@ let edgesOf = (ott, arrP, arrI, intervalSec) => {
  *   外部數據(股票等有交易日曆者，洞為常態)不拋，只於meta/ohlc.json之gaps記洞數與缺根數；尾端(晚於最末一根)之未收棒或缺根不屬期間內(合併時之未輸出之目標根另見fetchBinance之meta/aggregate.json)
  *   gaps另記edges(有溢價指數時): 價格與溢價指數之首、尾根數差(edgesOf; 共同區間外之差不屬上述判定), 尾端差逾1根時以console.warn印一則提示(不拋; 近期之溢價指數類因子缺值)
  *   4hr不判定、不加欄(維持既有行為; 使用者2026-11-19裁定: 幣安資料本身即有缺根處，故4hr之缺根不會被攔下; 4hr而由下載套件合併者〔如東京之4hr〕亦同，其未輸出之目標根見meta/aggregate.json)
+ * 留用之各根(價格與溢價指數；各週期皆同)之時間標籤落在cfg.timeZone之空窗(日光節約開始等不存在之牆鐘；判定見util/wallClock.mjs之hasSkippedTime)者，於寫檔前throw `invalid <price|index> series: must not have bar times in a skipped hour of cfg.timeZone`(不含輸入值)；重複之小時(對應兩個時刻)照收，以較早之時刻計
  * 寫出前另以工作根之口徑標記檢查(checkBasis之stage 'ohlc'；標記存在而口徑不同或無法解析即throw；無標記而為非預設口徑者，該口徑所綁之既有產物〔param夾、meta/params.json、各策略夾等〕須為空，否則throw；皆先於寫任何K線檔；本階段不寫標記)
  * 寫出`${cfg.keyOhlc}.json`(與cfg.useIndex時之`${cfg.keyIndex}.json`)，並將{timeFirst,timeLast,nPrice,nIndex}(非4hr時另含gaps)記錄於cfg.fds.meta/ohlc.json
  *
@@ -403,6 +405,13 @@ let buildOhlc = async (cfg, opt = {}) => {
         arrI = filter(arrI, (v) => v[KEY_TIME] >= cfg.timeBegin && v[KEY_TIME] <= tEndP)
         if (arrI.length === 0) {
             throw new Error(`溢價指數K線於timeBegin[${cfg.timeBegin}]之後無數據`)
+        }
+    }
+
+    //skipped, 時間標籤落在cfg.timeZone之空窗(不存在之牆鐘)者拒收(先於寫檔): 照收則換算時刻後與其後一根為同一時刻
+    for (let [cointpe, arr] of [['price', arrP], ['index', arrI || []]]) {
+        if (hasSkippedTime(map(arr, KEY_TIME), cfg.timeZone)) {
+            throw new Error(`invalid ${cointpe} series: must not have bar times in a skipped hour of cfg.timeZone`)
         }
     }
 

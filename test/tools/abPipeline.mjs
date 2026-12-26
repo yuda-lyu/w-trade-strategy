@@ -263,6 +263,7 @@ let newPut = (name) => {
         let t = mask(maskRawTimes(label, v))
         fs.writeFileSync(path.resolve(dump, `${label}.txt`), t, 'utf8')
         items[label] = sha(t)
+        rng = mulberry32(parseInt(crypto.createHash('sha256').update(name + label).digest('hex').slice(0, 8), 16) | 0) //各階段重設種子: 某一階段多寫或少寫一檔(原子寫入每次取用一個亂數)不使其後各階段之輸出隨之不同
     }
     return { items, put }
 }

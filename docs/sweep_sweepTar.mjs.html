@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    
+    <meta charset="utf-8">
+    <title>sweep/sweepTar.mjs - Documentation</title>
+    
+    
+    <script src="scripts/prettify/prettify.js"></script>
+    <script src="scripts/prettify/lang-css.js"></script>
+    <!--[if lt IE 9]>
+      <script src="//html5shiv.googlecode.com/svn/trunk/html5.js"></script>
+    <![endif]-->
+    <link type="text/css" rel="stylesheet" href="styles/prettify.css">
+    <link type="text/css" rel="stylesheet" href="styles/jsdoc.css">
+    <script src="scripts/nav.js" defer></script>
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body>
+
+<input type="checkbox" id="nav-trigger" class="nav-trigger" />
+<label for="nav-trigger" class="navicon-button x">
+  <div class="navicon"></div>
+</label>
+
+<label for="nav-trigger" class="overlay"></label>
+
+<nav >
+    
+    
+    <h2><a href="index.html">Home</a></h2><h3>Global</h3><ul><li><a href="global.html#ASSM_DEFAULT">ASSM_DEFAULT</a></li><li><a href="global.html#BASIS_FILE">BASIS_FILE</a></li><li><a href="global.html#BASIS_GUARD">BASIS_GUARD</a></li><li><a href="global.html#CATALOG">CATALOG</a></li><li><a href="global.html#CFG_KEYS">CFG_KEYS</a></li><li><a href="global.html#COMPS_ALL">COMPS_ALL</a></li><li><a href="global.html#DERIVED_KEYS">DERIVED_KEYS</a></li><li><a href="global.html#ENDPOINT_INDEX">ENDPOINT_INDEX</a></li><li><a href="global.html#ENDPOINT_PRICE">ENDPOINT_PRICE</a></li><li><a href="global.html#EVENT_KEYS">EVENT_KEYS</a></li><li><a href="global.html#FDS">FDS</a></li><li><a href="global.html#HEADS_INDEX">HEADS_INDEX</a></li><li><a href="global.html#HEADS_PRICE">HEADS_PRICE</a></li><li><a href="global.html#INTERVALS">INTERVALS</a></li><li><a href="global.html#INTERVAL_SEC_DEFAULT">INTERVAL_SEC_DEFAULT</a></li><li><a href="global.html#INVARIANT_KEYS">INVARIANT_KEYS</a></li><li><a href="global.html#LOCK_FRESH_MS">LOCK_FRESH_MS</a></li><li><a href="global.html#LOCK_NAME">LOCK_NAME</a></li><li><a href="global.html#MSG_CACHE_CHANGED">MSG_CACHE_CHANGED</a></li><li><a href="global.html#MSG_READ_FOLDER">MSG_READ_FOLDER</a></li><li><a href="global.html#OML_BASIS_KEYS">OML_BASIS_KEYS</a></li><li><a href="global.html#OML_OPT_KEYS">OML_OPT_KEYS</a></li><li><a href="global.html#OML_RESERVED_KEYS">OML_RESERVED_KEYS</a></li><li><a href="global.html#RECOMPUTE_FAIL_STATUSES">RECOMPUTE_FAIL_STATUSES</a></li><li><a href="global.html#RECOMPUTE_MODES">RECOMPUTE_MODES</a></li><li><a href="global.html#SOLVE_OPT_KEYS">SOLVE_OPT_KEYS</a></li><li><a href="global.html#TPS_DEFAULT">TPS_DEFAULT</a></li><li><a href="global.html#WTradeStrategy">WTradeStrategy</a></li><li><a href="global.html#acquireRecomputeLock">acquireRecomputeLock</a></li><li><a href="global.html#allowedComps">allowedComps</a></li><li><a href="global.html#assmDefaultOf">assmDefaultOf</a></li><li><a href="global.html#barTimeOf">barTimeOf</a></li><li><a href="global.html#basisOf">basisOf</a></li><li><a href="global.html#basisPendingOf">basisPendingOf</a></li><li><a href="global.html#binomTailGE">binomTailGE</a></li><li><a href="global.html#buildBaseBars">buildBaseBars</a></li><li><a href="global.html#buildCache">buildCache</a></li><li><a href="global.html#buildKp">buildKp</a></li><li><a href="global.html#buildOhlc">buildOhlc</a></li><li><a href="global.html#buildP2Data">buildP2Data</a></li><li><a href="global.html#buildParams">buildParams</a></li><li><a href="global.html#calcOrdersStability">calcOrdersStability</a></li><li><a href="global.html#canonOf">canonOf</a></li><li><a href="global.html#checkBarGrid">checkBarGrid</a></li><li><a href="global.html#checkBasis">checkBasis</a></li><li><a href="global.html#checkInvariant">checkInvariant</a></li><li><a href="global.html#chkFactorValues">chkFactorValues</a></li><li><a href="global.html#chkOml">chkOml</a></li><li><a href="global.html#chkPathStr">chkPathStr</a></li><li><a href="global.html#chkSeed">chkSeed</a></li><li><a href="global.html#chkSingleComplete">chkSingleComplete</a></li><li><a href="global.html#chkSweepCache">chkSweepCache</a></li><li><a href="global.html#chkWallClockBound">chkWallClockBound</a></li><li><a href="global.html#classifyKeys">classifyKeys</a></li><li><a href="global.html#cleanFolder">cleanFolder</a></li><li><a href="global.html#codeOf">codeOf</a></li><li><a href="global.html#commitBasis">commitBasis</a></li><li><a href="global.html#compsCloseOnly">compsCloseOnly</a></li><li><a href="global.html#countJson">countJson</a></li><li><a href="global.html#countJsonOrThrow">countJsonOrThrow</a></li><li><a href="global.html#createCore">createCore</a></li><li><a href="global.html#createPipeline">createPipeline</a></li><li><a href="global.html#createSolver">createSolver</a></li><li><a href="global.html#dedupStrategies">dedupStrategies</a></li><li><a href="global.html#diffSummary">diffSummary</a></li><li><a href="global.html#edgesOf">edgesOf</a></li><li><a href="global.html#ensureFolder">ensureFolder</a></li><li><a href="global.html#eqYrOf">eqYrOf</a></li><li><a href="global.html#errAllFailed">errAllFailed</a></li><li><a href="global.html#fetchBinance">fetchBinance</a></li><li><a href="global.html#fieldsOf">fieldsOf</a></li><li><a href="global.html#filterKeysCloseOnly">filterKeysCloseOnly</a></li><li><a href="global.html#fpBasisOf">fpBasisOf</a></li><li><a href="global.html#fpCacheOf">fpCacheOf</a></li><li><a href="global.html#funAddKeysInVbs">funAddKeysInVbs</a></li><li><a href="global.html#gapsOf">gapsOf</a></li><li><a href="global.html#hasSkippedTime">hasSkippedTime</a></li><li><a href="global.html#idOf">idOf</a></li><li><a href="global.html#intervalSec">intervalSec</a></li><li><a href="global.html#isBarComplete">isBarComplete</a></li><li><a href="global.html#isHeld">isHeld</a></li><li><a href="global.html#isKeyCloseOnly">isKeyCloseOnly</a></li><li><a href="global.html#isMode">isMode</a></li><li><a href="global.html#isShareErr">isShareErr</a></li><li><a href="global.html#isTp">isTp</a></li><li><a href="global.html#isWithin">isWithin</a></li><li><a href="global.html#limitsOf">limitsOf</a></li><li><a href="global.html#listJsonKeys">listJsonKeys</a></li><li><a href="global.html#loadCheckedCache">loadCheckedCache</a></li><li><a href="global.html#makeFastEngine">makeFastEngine</a></li><li><a href="global.html#makeOtt">makeOtt</a></li><li><a href="global.html#makeRunTar">makeRunTar</a></li><li><a href="global.html#newHolder">newHolder</a></li><li><a href="global.html#nmByPeriodOf">nmByPeriodOf</a></li><li><a href="global.html#nmKeyOf">nmKeyOf</a></li><li><a href="global.html#nmOfStat">nmOfStat</a></li><li><a href="global.html#normalizeCfg">normalizeCfg</a></li><li><a href="global.html#normalizeExternal">normalizeExternal</a></li><li><a href="global.html#normalizeUnit">normalizeUnit</a></li><li><a href="global.html#nowIso">nowIso</a></li><li><a href="global.html#omlOf">omlOf</a></li><li><a href="global.html#optFnOf">optFnOf</a></li><li><a href="global.html#parfor">parfor</a></li><li><a href="global.html#parseComps">parseComps</a></li><li><a href="global.html#pathOptOf">pathOptOf</a></li><li><a href="global.html#prepareSolve">prepareSolve</a></li><li><a href="global.html#quantilesOf">quantilesOf</a></li><li><a href="global.html#r">r</a></li><li><a href="global.html#rawKeyOf">rawKeyOf</a></li><li><a href="global.html#rawPlanOf">rawPlanOf</a></li><li><a href="global.html#readAssm">readAssm</a></li><li><a href="global.html#readBasis">readBasis</a></li><li><a href="global.html#readCache">readCache</a></li><li><a href="global.html#readCsvFolder">readCsvFolder</a></li><li><a href="global.html#readF1Factors">readF1Factors</a></li><li><a href="global.html#readIfExists">readIfExists</a></li><li><a href="global.html#readJsonOr">readJsonOr</a></li><li><a href="global.html#readJsonState">readJsonState</a></li><li><a href="global.html#readOhlc">readOhlc</a></li><li><a href="global.html#readRaw">readRaw</a></li><li><a href="global.html#readSweepBase">readSweepBase</a></li><li><a href="global.html#recomputeStrategies">recomputeStrategies</a></li><li><a href="global.html#relationOf">relationOf</a></li><li><a href="global.html#release">release</a></li><li><a href="global.html#releaseRecomputeLock">releaseRecomputeLock</a></li><li><a href="global.html#removeEmptyArrayJsons">removeEmptyArrayJsons</a></li><li><a href="global.html#removeFile">removeFile</a></li><li><a href="global.html#replaceAtomic">replaceAtomic</a></li><li><a href="global.html#resolveNmOpt">resolveNmOpt</a></li><li><a href="global.html#resolveNmPeriod">resolveNmPeriod</a></li><li><a href="global.html#roundRandomOf">roundRandomOf</a></li><li><a href="global.html#runRound">runRound</a></li><li><a href="global.html#serializableCfg">serializableCfg</a></li><li><a href="global.html#sha256Of">sha256Of</a></li><li><a href="global.html#sliceByPeriod">sliceByPeriod</a></li><li><a href="global.html#solve">solve</a></li><li><a href="global.html#solveFwdOf">solveFwdOf</a></li><li><a href="global.html#sweepCfgOf">sweepCfgOf</a></li><li><a href="global.html#sweepNumOptsOf">sweepNumOptsOf</a></li><li><a href="global.html#sweepPairs">sweepPairs</a></li><li><a href="global.html#sweepSingle">sweepSingle</a></li><li><a href="global.html#thOptsOf">thOptsOf</a></li><li><a href="global.html#timeOptsOf">timeOptsOf</a></li><li><a href="global.html#toNumericUnit">toNumericUnit</a></li><li><a href="global.html#tryAcquire">tryAcquire</a></li><li><a href="global.html#validateDef">validateDef</a></li><li><a href="global.html#wallClockKindOf">wallClockKindOf</a></li><li><a href="global.html#writeJson">writeJson</a></li></ul>
+    
+</nav>
+
+<div id="main">
+    
+    <h1 class="page-title">sweep/sweepTar.mjs</h1>
+    
+
+    
+
+
+
+    
+    <section>
+        <article>
+            <pre class="prettyprint source linenums"><code>import path from 'path'
+import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import { MSG_READ_FOLDER, ensureFolder, cleanFolder, writeJson, removeFile, nowIso } from '../util/fsx.mjs'
+import { checkBasis, commitBasis } from '../util/basis.mjs'
+import { newHolder, tryAcquire, release } from '../util/fileLock.mjs'
+import codeOf from '../util/errCode.mjs'
+
+
+//本檔為普測(sweepSingle、sweepPairs)輸出夾之管理: 口徑檢查、使用中之鎖、未完成標記、清空
+//  鎖檔與標記置於輸出夾之旁(&lt;輸出夾>.lock、&lt;輸出夾>.incomplete): 輸出夾清空時整夾刪除, 且夾內只有策略檔
+
+
+//LOCK_RULE, 鎖檔之殘留判定(同策略庫重算之鎖檔): 所記行程已不存在者直接視為殘留; 內容無法讀出者逾60秒才視為殘留
+let LOCK_RULE = { deadMs: 0, unknownMs: 60000, stepMs: 25 }
+
+
+//fpMarkOf, 輸出夾之未完成標記檔路徑; hasMark, 標記是否存在(讀不到其狀態者throw固定訊息, 不當成沒有)
+let fpMarkOf = (fd) => `${fd}.incomplete`
+let hasMark = (fd) => chkFsResult(fsGetEntryKind(fpMarkOf(fd)), MSG_READ_FOLDER) !== 'none'
+
+
+/**
+ * 檢查單因子策略資料夾為sweepSingle完整之輸出：有未完成標記(前次清空後未執行至結束，或正由他行程執行中)者throw `invalid &lt;name>: must be a complete output of sweepSingle (the last run did not finish); run sweepSingle again`；標記之狀態讀不到者throw `can not read a folder of the work root`(系統錯誤碼於err.code)；沒有標記者(含先前版本所產出者)通過
+ *
+ * @function
+ * @param {String} fd 輸入單因子策略資料夾絕對路徑
+ * @param {String} name 輸入訊息所用之資料夾名稱(程式常數)
+ * @returns {undefined} 無回傳
+ * @example
+ * need test in nodejs.
+ *
+ * chkSingleComplete(cfg.fds.strategiesP1, 'cfg.fds.strategiesP1')
+ */
+let chkSingleComplete = (fd, name) => {
+    if (hasMark(fd)) {
+        throw new Error(`invalid ${name}: must be a complete output of sweepSingle (the last run did not finish); run sweepSingle again`)
+    }
+}
+
+
+//lockTar, 取得輸出夾之鎖(不等候), 回傳釋放函數; 使用中即拒, 持有者已結束者接手; 鎖檔建不出或接手不了者以寫入失敗之固定訊息throw(系統錯誤碼於err.code)
+let lockTar = (fdTar, nameTar, stage) => {
+    let fpLock = `${fdTar}.lock`
+    ensureFolder(path.dirname(fdTar), nameTar)
+    let { token, content } = newHolder({ stage })
+    let r = tryAcquire(fpLock, content, LOCK_RULE)
+    if (!r.ok) {
+        if (r.kind === 'error' || r.kind === 'failed' || (r.kind === 'none' &amp;&amp; codeOf(r.err) !== 'EEXIST')) {
+            chkFsResult({ error: r.err || 'unknown' }, `invalid ${nameTar}: must allow writing files`)
+        }
+        throw new Error(`invalid ${nameTar}: must not be in use by another sweep; retry after it finishes`)
+    }
+    return () => release(fpLock, token, LOCK_RULE.stepMs)
+}
+
+
+/**
+ * 建立普測(sweepSingle、sweepPairs)輸出夾之執行函數，並立即檢查一次工作根之口徑(先於任何寫檔；不一致或無標記而已有他口徑之產物即throw，見checkBasis)
+ *
+ * 回傳之函數run(fun)於執行fun期間持有輸出夾之鎖(同一輸出夾同時只容一個普測：使用中者throw `invalid &lt;nameTar>: must not be in use by another sweep; retry after it finishes`，不等候；持有者已結束者接手)，並以備妥函數prepare()為其引數；fun成功結束後移除未完成標記，失敗者保留；鎖不論成敗皆釋放
+ * prepare只執行一次，由呼叫端於第一個工作成功時才呼叫，全部工作皆失敗者不動既有策略、不留標記；依序：
+ *   1. 重讀口徑標記並再檢查一次，不論開跑時有無標記：準備期間他行程已寫入不同口徑之標記者於此throw，不清空其產物(此檢查與清空之間仍有極短時窗)
+ *   2. 寫下未完成標記(&lt;輸出夾>.incomplete)：其後中斷、失敗(含清空失敗)者標記仍在，雙因子普測據以拒讀不完整之單因子庫，重跑成功即移除
+ *   3. 清空輸出夾(cleanFdOut為false者只建立)；先清空、後寫口徑標記：清空失敗時不留口徑標記(留下者與夾內尚存之舊產物不合，且之後不再檢查)，重跑不被拒
+ *   4. 非預設口徑而尚無標記者寫入口徑標記(重讀 → 比對 → 寫入)，先於任何策略檔；清空後寫標記失敗者輸出夾為空，重跑即補回
+ * cleanFdOut為false而開跑前已有未完成標記者，成功後仍保留標記：先前未完成之部分仍在夾內，附加之輸出不使其完整
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @param {String} stage 輸入階段名稱(程式常數，'sweepSingle'或'sweepPairs')
+ * @param {Object} opt 輸入設定物件
+ * @param {String} opt.fdTar 輸入輸出資料夾絕對路徑
+ * @param {String} opt.nameTar 輸入訊息所用之輸出資料夾名稱(程式常數)
+ * @param {Boolean} opt.cleanFdOut 輸入是否清空輸出資料夾
+ * @returns {Function} 回傳執行函數run(fun)，為async，resolve為fun(prepare)之結果；鎖檔或標記寫不出、移除不了者reject `invalid &lt;nameTar>: must allow writing files`(系統錯誤碼於err.code)
+ * @example
+ * need test in nodejs.
+ *
+ * let run = makeRunTar(cfg, 'sweepSingle', { fdTar: cfg.fds.strategiesP1, nameTar: 'cfg.fds.strategiesP1', cleanFdOut: true })
+ * let r = await run(async (prepare) => {
+ *     prepare()
+ *     return 1
+ * })
+ */
+let makeRunTar = (cfg, stage, { fdTar, nameTar, cleanFdOut }) => {
+    let chkBasis = () => checkBasis(cfg, stage, { fdTar, fdsCleared: cleanFdOut ? [fdTar] : [] })
+    chkBasis()
+    return async (fun) => {
+        let unlock = lockTar(fdTar, nameTar, stage)
+        try {
+
+            let prepared = false
+            let keepMark = false
+            let prepare = () => {
+                if (prepared) {
+                    return
+                }
+                prepared = true
+                let marker = chkBasis()
+                keepMark = !cleanFdOut &amp;&amp; hasMark(fdTar)
+                writeJson(fpMarkOf(fdTar), { stage, at: nowIso() }, { name: nameTar })
+                if (cleanFdOut) {
+                    cleanFolder(fdTar, nameTar)
+                }
+                else {
+                    ensureFolder(fdTar, nameTar)
+                }
+                commitBasis(cfg, marker)
+            }
+
+            let r = await fun(prepare)
+            if (prepared &amp;&amp; !keepMark) {
+                removeFile(fpMarkOf(fdTar), nameTar)
+            }
+            return r
+
+        }
+        finally {
+            unlock()
+        }
+    }
+}
+
+
+export { chkSingleComplete, makeRunTar }
+export default makeRunTar
+</code></pre>
+        </article>
+    </section>
+
+
+
+
+    
+    
+</div>
+
+<br class="clear">
+
+<footer>
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 26 2026 14:37:21 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+</footer>
+
+<script>prettyPrint();</script>
+<script src="scripts/polyfill.js"></script>
+<script src="scripts/linenumber.js"></script>
+
+
+
+</body>
+</html>

@@ -3,8 +3,8 @@ import uniq from 'lodash-es/uniq.js'
 import genTid from 'w-trade-solve/src/genTid.mjs'
 import genSid from 'w-trade-solve/src/genSid.mjs'
 import calcOrdersSummarySimple from 'w-trade-backtest/src/calcOrdersSummarySimple.mjs'
-import loadKLinesTpSl from 'w-trade-backtest/src/loadKLinesTpSl.mjs'
 import calcOS from './calcOrdersStability.mjs'
+import { loadCheckedCache } from '../cache/readCache.mjs'
 import { eqYrOf } from './common.mjs'
 
 
@@ -29,7 +29,7 @@ let createCore = (init) => {
 
     let sc = init.sc
     let p2data = init.p2data
-    let tbl = loadKLinesTpSl(sc.fpCache)
+    let tbl = loadCheckedCache(sc) //須與主程序所檢核者為同一份, 不符即拋錯(整批拒絕而不清空輸出夾)
 
     let trTimes = Object.keys(tbl.bars).filter((t) => t >= sc.tr.ts && t <= sc.tr.te)
     let _baseCache = new Map()

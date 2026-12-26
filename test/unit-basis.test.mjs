@@ -8,7 +8,7 @@ import createPipeline from '../src/createPipeline.mjs'
 import normalizeCfg from '../src/cfg.mjs'
 import { newHolder } from '../src/util/fileLock.mjs'
 import { BASIS_FILE, BASIS_GUARD, fpBasisOf, basisOf, readBasis, checkBasis, basisPendingOf, commitBasis } from '../src/util/basis.mjs'
-import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
+import { buildFdTmp, cfgOf, writeCacheStub } from './tools/synthKit.mjs'
 import startLiveProc from './tools/liveProc.mjs'
 
 
@@ -27,6 +27,8 @@ let seedTwo = 7 //〈兩個求解器交錯〉案之種子(opt.seed, 規則帳本
 let only = ['price_ohlc_close', 'price_ohlc_rsi', 'index_ohlc_close']
 let MSG_UNREADABLE = 'invalid cfg.root: must have a readable basis record in meta/basis.json; use a new work root'
 let MSG_BUSY = 'invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later'
+let MSG_READ_FOLDER = 'can not read a folder of the work root'
+let msgBound = (label) => `invalid cfg.root: must not contain ${label} built without a recorded basis (meta/basis.json); use a new work root`
 let msgSolve = (k) => `invalid opt.${k}: must match the basis recorded in the work root (meta/basis.json); with an empty strategy library, set solve to null in meta/basis.json, or use a new work root`
 
 let readMk = (pl) => JSON.parse(fs.readFileSync(fpBasisOf(pl.cfg), 'utf8'))
@@ -229,6 +231,45 @@ describe('basis(工作根之口徑標記)', function() {
         assert.strictEqual(snap(pl.cfg.fds.param), par0)
         assert.strictEqual(snap(pl.cfg.fds.strategiesP2), p20)
         assert.strictEqual(fs.readFileSync(fpOhlc, 'utf8'), ohlc0)
+    })
+
+    it('普測之口徑不一者於開跑前即拒(sweepSingle、sweepPairs): 不讀任何因子序列, 亦不呼叫filterKeys, 不待工作完成才於清空前擋下; 口徑相符之對照則會讀取', async function() {
+        this.timeout(120000)
+        let pl = mkPl('d1')
+        let plSpan = createPipeline(normalizeCfg({ ...pl.cfg, timeBasis: 'span' }))
+        let isMsg = (e) => e.message === 'invalid cfg.timeBasis: must match the basis recorded in the work root (meta/basis.json)'
+        let nFilter = 0
+        let filterKeys = (keys) => {
+            nFilter++
+            return keys
+        }
+        let optS = { numTradeFinMin: 3, limit: 4, takeLimit: 1, filterKeys }
+        let optP = { numTradeFinMin: 3, eqYrMin: -1e9, limit: 3, takeLimit: 1 }
+        //countRead, 執行f期間於因子夾內讀檔之次數(主執行緒)
+        let countRead = async (f) => {
+            let n = 0
+            let real = fs.readFileSync
+            fs.readFileSync = function(fp, ...rest) {
+                if (typeof fp === 'string' && path.resolve(fp).startsWith(`${path.resolve(pl.cfg.fds.param)}${path.sep}`)) {
+                    n++
+                }
+                return real.call(this, fp, ...rest)
+            }
+            try {
+                await f()
+            }
+            finally {
+                fs.readFileSync = real
+            }
+            return n
+        }
+        assert.strictEqual(await countRead(() => assert.rejects(plSpan.sweepSingle(optS), isMsg)), 0)
+        assert.strictEqual(nFilter, 0)
+        assert.strictEqual(await countRead(() => assert.rejects(plSpan.sweepPairs(optP), isMsg)), 0)
+        //對照: 口徑相符, 輸出至他夾
+        assert.ok(await countRead(() => pl.sweepSingle({ ...optS, fdTar: path.resolve(fdTmp, 'd1-ctl1') })) > 0)
+        assert.strictEqual(nFilter, 1)
+        assert.ok(await countRead(() => pl.sweepPairs({ ...optP, fdTar: path.resolve(fdTmp, 'd1-ctl2') })) > 0)
     })
 
     it('無標記之舊語意工作根(非4hr、已有meta/params.json或因子序列): buildParams、sweepSingle、solve皆throw且不寫標記、不動既有檔', async function() {
@@ -461,6 +502,7 @@ describe('basis(工作根之口徑標記)', function() {
         assert.throws(() => checkBasis(cfgD, 'params'), /must not contain strategiesP1/)
         assert.deepStrictEqual(checkBasis(cfgD, 'sweepSingle', { fdTar: cfgD.fds.strategiesP1, fdsCleared: [cfgD.fds.strategiesP1] }).intervalSec, 86400)
         assert.deepStrictEqual(basisOf(cfgD, { thsCond: ['-1', '1.5'], levelNumTradeBounds: ['2', 5] }).solve, { thsCond: [-1, 1.5], levelNumTradeBounds: [2, 5] })
+        assert.deepStrictEqual(basisOf(cfgD, { thsCond: [], levelNumTradeBounds: [] }).solve, { thsCond: null, levelNumTradeBounds: null }) //空陣列為未給(同求解之轉傳)
         assert.strictEqual(basisOf(cfg4).solve, undefined)
         assert.strictEqual(basisOf(cfg4).utcOffsets, undefined) //4hr(直接下載)不記數據口徑
         //合併之基底與dayStart: 標記寫入後改之即throw
@@ -475,6 +517,162 @@ describe('basis(工作根之口徑標記)', function() {
         let cfg4a = normalizeCfg({ root: path.resolve(fdTmp, 'unit4a'), name: 'T', symbol: 'T', interval: '4hr', timeZone: 'Asia/Tokyo', aggregateFrom: 'auto', dayStart: '2021-03-04' })
         assert.deepStrictEqual(checkBasis(cfg4a, 'params'), { periodBasis: 'bars', intervalSec: 14400, timeBasis: null, utcOffsets: [540], aggregateBase: '1hr', dayStart: '2021-03-04', solve: null })
         assert.strictEqual(checkBasis(normalizeCfg({ ...cfg4a, aggregateFrom: 'none' }), 'params'), null)
+    })
+
+    //bounds, 口徑所綁之既有產物(日線工作根): 產物名、其檔案所在, 與呼叫checkBasis之引數; 規則帳本TS-48
+    let bounds = [
+        ['param', (c) => path.resolve(c.fds.param, 'x.json'), () => ['params']],
+        ['meta/params.json', (c) => path.resolve(c.fds.meta, 'params.json'), () => ['params']],
+        ['strategiesP1', (c) => path.resolve(c.fds.strategiesP1, 'x.json'), () => ['params']],
+        ['strategiesP2', (c) => path.resolve(c.fds.strategiesP2, 'x.json'), () => ['ohlc']],
+        ['strategies', (c) => path.resolve(c.fds.strategies, 'x.json'), () => ['sweepSingle']],
+        ['the strategy library', (c) => path.resolve(c.root, 'lib', 'x.json'), (c) => ['solve', { fdStrategies: path.resolve(c.root, 'lib'), optSolve: {} }]],
+        ['the sweep output', (c) => path.resolve(c.root, 'out', 'x.json'), (c) => ['sweepPairs', { fdTar: path.resolve(c.root, 'out') }]],
+    ]
+
+    //unreadable, 對路徑p讀不到之替身: stat(取狀態擲錯; existsSync於此時回傳false)、list(列舉擲錯)、兩者皆有; hits為命中次數
+    let errRead = (code) => Object.assign(new Error(`${code}: native message with path ${fdTmp}`), { code })
+    let unreadable = (p, code, kinds, hits) => {
+        let isTarget = (q) => path.resolve(String(q)) === p
+        let thrower = (f) => (q, ...x) => {
+            if (isTarget(q)) {
+                hits.n++
+                throw errRead(code)
+            }
+            return f.call(fs, q, ...x)
+        }
+        let patch = {}
+        if (kinds.includes('stat')) {
+            patch.lstatSync = thrower
+            patch.existsSync = (f) => (q) => !isTarget(q) && f.call(fs, q)
+        }
+        if (kinds.includes('list')) {
+            patch.readdirSync = thrower
+        }
+        return patch
+    }
+    let isReadFail = (code) => (e) => e.message === MSG_READ_FOLDER && e.code === code && !String(e.stack).includes('native message')
+
+    it('checkBasis: 口徑所綁之既有產物讀不到(EPERM、EBUSY、EMFILE)者以固定訊息throw而不放行(帶錯誤碼, 不外漏原生訊息與路徑), 不寫標記、不動既有檔; 排除後得正確之判定', function() {
+        let n = 0
+        for (let [label, fpOf, argsOf] of bounds) {
+            for (let code of ['EPERM', 'EBUSY', 'EMFILE']) {
+                for (let kinds of label === 'meta/params.json' ? [['stat']] : [['stat', 'list'], ['list']]) {
+                    n++
+                    let c = cfgDayOf(`unread${n}`)
+                    let fp = fpOf(c)
+                    let p = label === 'meta/params.json' ? fp : path.dirname(fp)
+                    let msg = `${label} ${code} ${kinds}`
+                    fs.mkdirSync(path.dirname(fp), { recursive: true })
+
+                    //產物在而讀不到: 不得視為沒有產物
+                    fs.writeFileSync(fp, '{"v":1}', 'utf8')
+                    let hits = { n: 0 }
+                    assert.throws(() => withFs(unreadable(p, code, kinds, hits), () => checkBasis(c, ...argsOf(c))), isReadFail(code), msg)
+                    assert.ok(hits.n > 0, msg)
+                    assert.strictEqual(fs.readFileSync(fp, 'utf8'), '{"v":1}', msg)
+                    assert.strictEqual(fs.existsSync(fpBasisOf(c)), false, msg)
+                    assert.throws(() => checkBasis(c, ...argsOf(c)), (e) => e.message === msgBound(label), msg) //讀得到後照常判為已有產物
+
+                    //產物不在而讀不到: 同樣拒絕, 讀得到後放行
+                    fs.rmSync(fp)
+                    assert.throws(() => withFs(unreadable(p, code, kinds, hits), () => checkBasis(c, ...argsOf(c))), isReadFail(code), msg)
+                    let r = checkBasis(c, ...argsOf(c))
+                    assert.strictEqual(r === null ? null : r.intervalSec, argsOf(c)[0] === 'ohlc' ? null : 86400, msg)
+                }
+            }
+        }
+        assert.strictEqual(n, 39)
+    })
+
+    it('checkBasis: 資料夾之狀態讀不到而仍可列舉者依內容判定(不先問是否為資料夾)', function() {
+        let c = cfgDayOf('unreadStat')
+        fs.mkdirSync(c.fds.param, { recursive: true })
+        fs.writeFileSync(path.resolve(c.fds.param, 'x.json'), '{}', 'utf8')
+        assert.throws(() => withFs(unreadable(path.resolve(c.fds.param), 'EPERM', ['stat'], { n: 0 }), () => checkBasis(c, 'params')), (e) => e.message === msgBound('param'))
+    })
+
+    it('checkBasis: 不存在、不是資料夾或其內沒有json檔者視為沒有產物; 連結依其目標(指向有產物之資料夾者視為已有, 懸空者視為沒有, 目標讀不到者以固定訊息throw)', function() {
+        let c = cfgDayOf('unreadKinds')
+        fs.mkdirSync(c.fds.meta, { recursive: true })
+        assert.strictEqual(checkBasis(c, 'params').intervalSec, 86400) //各夾皆不存在
+        fs.mkdirSync(c.fds.param)
+        fs.writeFileSync(path.resolve(c.fds.param, 'x.txt'), '', 'utf8')
+        assert.strictEqual(checkBasis(c, 'params').intervalSec, 86400) //夾內沒有json檔
+        fs.rmSync(path.resolve(c.fds.param, 'x.txt'))
+        fs.rmdirSync(c.fds.param)
+        for (let code of ['ENOENT', 'ENOTDIR']) {
+            assert.strictEqual(withFs(unreadable(path.resolve(c.fds.param), code, ['stat', 'list'], { n: 0 }), () => checkBasis(c, 'params')).intervalSec, 86400, code)
+            assert.strictEqual(withFs(unreadable(path.resolve(c.fds.meta, 'params.json'), code, ['stat'], { n: 0 }), () => checkBasis(c, 'params')).intervalSec, 86400, code)
+        }
+        fs.writeFileSync(c.fds.param, '', 'utf8') //該位置為檔案
+        assert.strictEqual(checkBasis(c, 'params').intervalSec, 86400)
+        fs.rmSync(c.fds.param)
+
+        //目錄連結(不需特殊權限)
+        let fdReal = path.resolve(c.root, 'real')
+        fs.mkdirSync(fdReal, { recursive: true })
+        let links = [[path.resolve(c.fds.param), 'param'], [path.resolve(c.fds.meta, 'params.json'), 'meta/params.json']]
+        for (let [fpLink, label] of links) {
+            fs.writeFileSync(path.resolve(fdReal, 'x.json'), '{}', 'utf8')
+            fs.symlinkSync(fdReal, fpLink, 'junction')
+            assert.throws(() => checkBasis(c, 'params'), (e) => e.message === msgBound(label))
+            if (label === 'meta/params.json') {
+                assert.throws(() => withFs({
+                    statSync: (f) => (q, ...x) => {
+                        if (path.resolve(String(q)) === fpLink) {
+                            throw errRead('EPERM')
+                        }
+                        return f.call(fs, q, ...x)
+                    },
+                }, () => checkBasis(c, 'params')), isReadFail('EPERM'))
+            }
+            fs.renameSync(fdReal, `${fdReal}-moved`)
+            assert.strictEqual(checkBasis(c, 'params').intervalSec, 86400, `${label} dangling`)
+            fs.renameSync(`${fdReal}-moved`, fdReal)
+            fs.unlinkSync(fpLink)
+            assert.deepStrictEqual(fs.readdirSync(fdReal), ['x.json'])
+        }
+    })
+
+    it('口徑所綁之既有產物讀不到者, 五個階段(buildOhlc、buildParams、sweepSingle、sweepPairs、createSolver)皆以固定訊息失敗, 先於任何寫檔; 排除後照常判定', async function() {
+        this.timeout(120000)
+        let pl = mkPl('unreadStages')
+        await pl.buildOhlc()
+        fs.mkdirSync(pl.cfg.fds.param, { recursive: true })
+        fs.writeFileSync(path.resolve(pl.cfg.fds.param, 'x.json'), '[]', 'utf8')
+        fs.mkdirSync(pl.cfg.fds.strategiesP1, { recursive: true }) //sweepPairs先檢查單因子策略夾是否存在
+        writeCacheStub(path.resolve(pl.cfg.fds.cache, 'cacheKLinesTpSl.json')) //普測先讀先觸快取檔之比例與方向
+        let snapAll = () => Object.values(pl.cfg.fds).map((fd) => snap(fd)).join('/')
+        let s0 = snapAll()
+        let p = path.resolve(pl.cfg.fds.param)
+        let stages = [
+            ['buildOhlc', () => pl.buildOhlc()],
+            ['buildParams', () => pl.buildParams({ only })],
+            ['sweepSingle', () => pl.sweepSingle({ numTradeFinMin: 3, limit: 4, takeLimit: 1 })],
+            ['sweepPairs', () => pl.sweepPairs({ numTradeFinMin: 3, eqYrMin: -1e9, limit: 3, takeLimit: 1 })],
+            ['createSolver', async () => pl.createSolver({ ...quick })],
+        ]
+        for (let [name, fn] of stages) {
+            let hits = { n: 0 }
+            let patch = unreadable(p, 'EPERM', ['stat', 'list'], hits)
+            let saved = Object.keys(patch).map((k) => [k, fs[k]])
+            for (let [k, f] of saved) {
+                fs[k] = patch[k](f)
+            }
+            try {
+                await assert.rejects(fn(), isReadFail('EPERM'), name)
+            }
+            finally {
+                for (let [k, f] of saved) {
+                    fs[k] = f
+                }
+            }
+            assert.ok(hits.n > 0, name)
+            assert.strictEqual(snapAll(), s0, name)
+            assert.strictEqual(hasMk(pl), false, name)
+            await assert.rejects(fn(), (e) => e.message === msgBound('param'), name)
+        }
     })
 
     it('commitBasis(重讀 → 比對 → 寫入): 無標記即寫入; 同口徑不寫; 不同即throw且不改檔; 已有標記而尚無solve者補記solve; 互斥檔用畢即刪', function() {
@@ -948,7 +1146,7 @@ describe('basis(工作根之口徑標記)', function() {
         assert.deepStrictEqual(fs.readdirSync(a.fd), [path.basename(a.fg)])
     })
 
-    it('commitBasis之互斥檔: 所記行程已不存在者(持鎖行程被強制結束), 新者於等候中逾殘留判定後接手, 舊者立即接手; 接手時寫入失敗者續試而非視為已持有; 接手後不留互斥檔與保護檔', async function() {
+    it('commitBasis之互斥檔: 所記行程已不存在者(持鎖行程被強制結束), 新者於等候中逾殘留判定後接手, 舊者立即接手; 接手時因占用而寫入失敗者續試而非視為已持有; 接手後不留互斥檔與保護檔', async function() {
         this.timeout(30000)
         await withGuardScale({ staleMs: 600, waitMs: 10000 }, () => {
             for (let [name, age, min] of [['dead1', 0, 500], ['dead2', 60000, 0]]) {
@@ -960,18 +1158,66 @@ describe('basis(工作根之口徑標記)', function() {
                 assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE], name)
             }
             let a = lockOf('dead3', rawDead, 60000)
+            let nBusy = 6 //改名以占用類錯誤失敗者重試5次, 共6次嘗試
             let n = 0
             withFs({
                 renameSync: (rename) => (from, to) => {
-                    if (to === a.fg && n++ === 0) {
-                        throw Object.assign(new Error('native'), { code: 'ENOSPC' })
+                    if (to === a.fg && n++ < nBusy) {
+                        throw Object.assign(new Error('native'), { code: 'EBUSY' })
                     }
                     return rename(from, to)
                 },
             }, () => commitBasis(a.c, mkDay()))
-            assert.strictEqual(n, 2) //第1次接手之寫入失敗, 第2次成功
+            assert.strictEqual(n, nBusy + 1) //第1次接手之寫入失敗(改名重試用盡), 第2次接手成功
             assert.deepStrictEqual(readBasis(a.c), mkDay())
             assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE])
+        })
+    })
+
+    it('commitBasis之互斥檔: 接手殘留者時寫入失敗而錯誤碼不屬占用類者, 立即以固定訊息帶錯誤碼throw(不等到逾時而報成被他行程持有); 接手殘留之保護檔時亦同; 既有之互斥檔與保護檔不變, 排除後照常', async function() {
+        this.timeout(30000)
+        //spec(規則帳本TS-22): 再試無用之錯誤不得報成稍後再試; 占用類(EPERM、EBUSY、EACCES)仍續試(見上案)
+        await withGuardScale({ staleMs: 100, waitMs: 20000 }, () => {
+            for (let [i, code] of ['EXDEV', 'ENOSPC', 'EIO', 'EROFS', null].entries()) {
+                for (let where of ['lock', 'guard']) {
+                    let a = lockOf(`deny${i}${where}`, rawDead, 60000)
+                    let isTarget = (to) => (where === 'lock' ? to === a.fg : String(to).endsWith('.takeover'))
+                    let n = 0
+                    let t0 = Date.now()
+                    let err = null
+                    withFs({
+                        linkSync: onTakeover((k, fk) => {
+                            if (where === 'guard' && k === 1) {
+                                putOld(fk, rawDead, 60000) //前一個接手者當機所遺之保護檔
+                            }
+                        }),
+                        renameSync: (rename) => (from, to) => {
+                            if (isTarget(to)) {
+                                n++
+                                throw Object.assign(new Error(`native ${fdTmp}`), code === null ? {} : { code })
+                            }
+                            return rename(from, to)
+                        },
+                    }, () => {
+                        try {
+                            commitBasis(a.c, mkDay())
+                        }
+                        catch (e) {
+                            err = e
+                        }
+                    })
+                    let tag = `${where} ${code}`
+                    assert.ok(n > 0, `前提: 接手時之改名確有失敗 ${tag}`)
+                    assert.strictEqual(err !== null && err.message, `invalid cfg.root: must allow creating meta/basis.json.lock (${code ?? 'unknown'})`, tag)
+                    assert.ok(Date.now() - t0 < 10000, `${tag} ${Date.now() - t0}`) //遠短於等候上限
+                    assert.strictEqual(fs.readFileSync(a.fg, 'utf8'), rawDead, tag)
+                    let fks = fs.readdirSync(a.fd).filter((f) => f !== path.basename(a.fg))
+                    assert.deepStrictEqual(fks.map((f) => f.endsWith('.takeover')), where === 'lock' ? [] : [true], tag) //不留標記、暫存檔與自己之保護檔
+                    commitBasis(a.c, mkDay())
+                    assert.deepStrictEqual(readBasis(a.c), mkDay(), tag)
+                    assert.deepStrictEqual(fs.readdirSync(a.fd), [BASIS_FILE], tag)
+                }
+            }
         })
     })
 
@@ -1263,6 +1509,13 @@ describe('basis(工作根之口徑標記)', function() {
         let text = fs.readFileSync(path.resolve('src/util/basis.mjs'), 'utf8')
         let msgs = [...text.matchAll(/new Error\(`([^`]*)`\)/g)].map((m) => m[1])
         assert.ok(msgs.length >= 8, `${msgs.length}`)
+        //例外: 讀不到既有產物者拋固定訊息(TS-48), 無內插: 經chkFsResult者一處, 其餘二處經src/util/fsx.mjs之readIfExists(皆用其預設訊息, 不另給)
+        assert.deepStrictEqual([...text.matchAll(/chkFsResult\(.*?, ([^()]+)\)/g)].map((m) => m[1]), ['MSG_READ_FOLDER'])
+        assert.deepStrictEqual([...text.matchAll(/readIfExists\((?:[^()]|\([^()]*\))*\)/g)].map((m) => m[0].replace(/\s+/g, ' ')), ['readIfExists(() => fs.readdirSync(fd), [])', 'readIfExists(() => { fs.statSync(fp) return true }, false)'])
+        assert.strictEqual((text.match(/readIfExists\(/g) || []).length, 2)
+        let textFsx = fs.readFileSync(path.resolve('src/util/fsx.mjs'), 'utf8')
+        assert.ok(textFsx.includes(`let MSG_READ_FOLDER = '${MSG_READ_FOLDER}'`))
+        assert.ok(textFsx.includes(`get(opt, 'msg', MSG_READ_FOLDER)`))
         let okVars = ['codeOf(err)', 'name', 'k', 'MSG_SOLVE_HINT', 'label'] //內插之允許集合: 錯誤碼、設定鍵名、求解選項鍵名、復原途徑之固定句、產物名
         for (let m of msgs) {
             assert.ok(/^invalid [A-Za-z0-9_.]+(?:\$\{[a-z]+\})?: must /.test(m) || /^invalid cfg\.\$\{name\}: must /.test(m) || /^invalid opt\.\$\{k\}: must /.test(m), m)

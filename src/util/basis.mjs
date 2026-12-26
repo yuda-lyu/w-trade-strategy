@@ -6,14 +6,15 @@ import isenum from 'wsemi/src/isenum.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
 import cint from 'wsemi/src/cint.mjs'
-import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
+import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import { getOffsets } from 'w-dwdata-binance/src/intervals.mjs'
 import { INTERVAL_SEC_DEFAULT, rawPlanOf } from '../cfg.mjs'
-import { ensureFolder } from './fsx.mjs'
+import { ensureFolder, readIfExists, MSG_READ_FOLDER } from './fsx.mjs'
 import codeOf from './errCode.mjs'
-import { readRaw, replaceAtomic, newHolder, tryAcquire, isHeld, release } from './fileLock.mjs'
+import { isShareErr, readRaw, replaceAtomic, newHolder, tryAcquire, isHeld, release } from './fileLock.mjs'
 import pathOptOf, { chkPathStr } from './chkPath.mjs'
 
 
@@ -75,13 +76,16 @@ let MSG_SOLVE_HINT = 'with an empty strategy library, set solve to null in meta/
 let fpBasisOf = (cfg) => path.resolve(cfg.fds.meta, BASIS_FILE)
 
 
-//normArr, 求解選項之陣列正規化(只供口徑比對; 有效性由w-trade-solve檢測): null或undefined為null, 陣列之各元素合於fnOk者以fnCv轉為數值, 其餘原樣
+//normArr, 求解選項之陣列正規化(只供口徑比對; 有效性由w-trade-solve檢測): null、undefined與空陣列為未給(null), 其餘陣列之各元素合於fnOk者以fnCv轉為數值, 其餘原樣
 let normArr = (v, fnOk, fnCv) => {
     if (v === null || v === undefined) {
         return null
     }
     if (!Array.isArray(v)) {
         return v
+    }
+    if (v.length === 0) {
+        return null
     }
     return v.map((x) => (fnOk(x) ? fnCv(x) : x))
 }
@@ -232,12 +236,20 @@ let compareBasis = (mk, want, withSolve) => {
 }
 
 
-//hasJson, 資料夾第1層是否有json檔
-let hasJson = (fd) => {
-    if (!fsIsFolder(fd)) {
-        return false
+//hasJson, 資料夾第1層是否有json檔(指向資料夾之連結依其內容); 直接列舉, 不先問是否為資料夾; 不存在或不是資料夾者為否, 讀不到者以固定訊息拋出(不得當成沒有產物而放行)
+let hasJson = (fd) => readIfExists(() => fs.readdirSync(fd), []).some((f) => f.endsWith('.json'))
+
+
+//hasEntry, 路徑是否存在(任何種類; 連結依其目標, 懸空者為否); 讀不到者以固定訊息拋出
+let hasEntry = (fp) => {
+    let kind = chkFsResult(fsGetEntryKind(fp), MSG_READ_FOLDER)
+    if (kind !== 'link') {
+        return kind !== 'none'
     }
-    return fs.readdirSync(fd).some((f) => f.endsWith('.json'))
+    return readIfExists(() => {
+        fs.statSync(fp)
+        return true
+    }, false)
 }
 
 
@@ -249,6 +261,8 @@ let hasJson = (fd) => {
  * stage為'solve'時另比對solve(thsCond、levelNumTradeBounds；不同即throw `invalid opt.<名稱>: must match the basis recorded in the work root (meta/basis.json); with an empty strategy library, set solve to null in meta/basis.json, or use a new work root`)，標記尚無solve者回傳須補寫之標記(此時ctx.fdStrategies須無json，否則throw)；stage為'ohlc'時不寫標記、恆回傳null(但下述檢查照做)
  * 標記不存在時: 本次為預設口徑(見basisOf; stage為'solve'時另須無thsCond與levelNumTradeBounds)回傳null(不寫任何檔)；
  * 否則該口徑所綁之既有產物(每根秒數或數據口徑 ⇒ param夾、meta/params.json、各策略夾；時間口徑 ⇒ 各策略夾；求解選項 ⇒ ctx.fdStrategies)須為空(ctx.fdsCleared所列者視為即將清空)，否則throw `invalid cfg.root: must not contain <夾名> built without a recorded basis (meta/basis.json); use a new work root`，通過即回傳須寫入之標記(交commitBasis寫入)
+ * 既有產物之檢查只於不存在或不是資料夾時視為沒有(meta/params.json為不存在；連結依其所指之內容判定)；讀不到者(權限、占用、開檔數過多等)不視為沒有，即throw `can not read a folder of the work root`(不含路徑，系統錯誤碼於err.code)
+ * 原本: 資料夾之狀態讀不到或為連結者皆視為沒有產物而放行；不足: 會寫入新口徑之標記而使兩種口徑之產物混存；使用方須配合: 遇此訊息者排除權限或占用後重跑，既有檔不受影響
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
@@ -280,7 +294,7 @@ let checkBasis = (cfg, stage, ctx = {}) => {
             if (cleared.has(fd)) {
                 continue
             }
-            if (isFile ? fs.existsSync(fd) : hasJson(fd)) {
+            if (isFile ? hasEntry(fd) : hasJson(fd)) {
                 throw new Error(`invalid cfg.root: must not contain ${label} built without a recorded basis (meta/basis.json); use a new work root`)
             }
         }
@@ -376,7 +390,7 @@ let withGuard = (fp, fn) => {
         if (ok) {
             break
         }
-        if (kind === 'error') {
+        if (kind === 'error' || (kind === 'failed' && !isShareErr(err))) { //建不出, 或接手殘留者時寫不進而非占用所致: 再試亦無用
             throw new Error(`invalid cfg.root: must allow creating meta/basis.json.lock (${codeOf(err)})`)
         }
         if (Date.now() - t0 > BASIS_GUARD.waitMs) {
@@ -403,7 +417,7 @@ let withGuard = (fp, fn) => {
  * marker為null或undefined時不做任何事；標記不存在即寫入marker；已存在時逐欄比對(同checkBasis，不同即throw)，相同而marker另有solve、標記尚無solve者補記solve，其餘不寫；
  * 穩態(標記已存在且一致、無須寫入)時先無鎖讀取比對即返回，不取互斥檔；須寫入時才於互斥檔(meta/basis.json.lock，原子建立，用畢即刪；時限見BASIS_GUARD)內「重讀 → 比對 → 寫入」，寫入先寫暫存檔再改名，
  * 故中止後同設定再跑不被拒、兩個求解器(或求解與普測)交錯時後到者即throw而不混存兩種口徑；互斥檔記有持有者之pid與token，持有之行程仍存在者不論多久皆不接手，已不存在(或未記pid)且逾30秒未更新者視為殘留，由等候者中之一方接手(所記pid等於本行程而非本行程所建者視為已不存在；釋放時重試用盡仍刪不掉者改寫為已釋放，任何行程與執行緒下次取用時直接接手；接手期間另有保護檔`meta/basis.json.lock.<識別>.takeover`，用畢即刪，當機所遺者以同一判定接手)；寫入前與釋放前皆核對互斥檔仍為自己所持有，已非自己者不寫入、不刪除；
- * 互斥檔被占用時等候(同口徑並行者等候後比對通過或寫入)，逾35秒(或寫入前發現互斥檔已非自己所持有)即throw `invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later`；行程被強制結束而其PID已配給其他行程者、worker執行緒於寫入標記期間被終止而其行程仍在者，皆視為仍持有，確認無其他行程使用該工作根後手動刪除該檔；所記PID只在同一主機(同一容器)內有意義，同一工作根不得由多台主機或多個容器同時使用；建立互斥檔或寫入標記失敗者throw `invalid cfg.root: must allow creating meta/basis.json.lock (<錯誤碼>)`、`invalid cfg.root: must allow writing meta/basis.json (<錯誤碼>)`，只帶錯誤碼，不帶路徑與原生訊息
+ * 互斥檔被占用時等候(同口徑並行者等候後比對通過或寫入)，逾35秒(或寫入前發現互斥檔已非自己所持有)即throw `invalid cfg.root: must not have meta/basis.json.lock held by another process; retry later`；行程被強制結束而其PID已配給其他行程者、worker執行緒於寫入標記期間被終止而其行程仍在者，皆視為仍持有，確認無其他行程使用該工作根後手動刪除該檔；所記PID只在同一主機(同一容器)內有意義，同一工作根不得由多台主機或多個容器同時使用；建立互斥檔失敗、接手殘留者時寫入失敗(錯誤碼不屬占用類EPERM、EBUSY、EACCES者，立即throw而不等候)或寫入標記失敗者throw `invalid cfg.root: must allow creating meta/basis.json.lock (<錯誤碼>)`、`invalid cfg.root: must allow writing meta/basis.json (<錯誤碼>)`，只帶錯誤碼，不帶路徑與原生訊息
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件

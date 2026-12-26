@@ -11,7 +11,7 @@ import buildOhlc, { normalizeExternal } from '../src/data/buildOhlc.mjs'
 import { sweepCfgOf } from '../src/sweep/common.mjs'
 import createRecomputeCore from '../src/recompute/recomputeStrategies_core.mjs'
 import { prepareSolve } from '../src/solve/solveRound.mjs'
-import { buildFdTmp } from './tools/synthKit.mjs'
+import { buildFdTmp, writeCacheStub } from './tools/synthKit.mjs'
 import { HOSTS, probeHost, labelOf, instantOf } from './tools/tzOracle.mjs'
 
 
@@ -51,8 +51,8 @@ let STARTS = [
     { id: 'ny-dstEve4h', tz: 'America/New_York', time: '2026-03-07T23:00:00', sec: 14400, interval: '4hr' }, //跨午夜且跨空窗 → 下一根為03-08T04:00:00(牆鐘相加者得03:00)
 ]
 
-//casesOf, 各起點之收棒(現在 = 正確收棒時刻之前後30分與恰為收棒時刻)、洞(隔一根)與出場裁切點之案, 及格線之案
-let casesOf = () => {
+//casesOf, 各起點之收棒(現在 = 正確收棒時刻之前後30分與恰為收棒時刻)、洞(隔一根)與出場裁切點之案, 及格線之案(fpCache為有效之先觸快取檔, 供出場裁切點之案)
+let casesOf = (fpCache) => {
     let cs = []
     let ex = []
     for (let s of STARTS) {
@@ -64,7 +64,7 @@ let casesOf = () => {
         }
         cs.push({ kind: 'gap', tz: s.tz, times: [s.time, labelOf(t0 + 2 * s.sec * 1000, s.tz)], sec: s.sec })
         ex.push([{ time: labelOf(close, s.tz), bars: 1 }])
-        cs.push({ kind: 'cut', tz: s.tz, interval: s.interval, timeEnd: s.time })
+        cs.push({ kind: 'cut', tz: s.tz, interval: s.interval, timeEnd: s.time, fpCache })
         ex.push(s.cutReject ? { error: 'invalid cfg.train.timeEnd: must not be in a skipped or repeated hour of cfg.timeZone' } : labelOf(close, s.tz))
     }
     //格線: 紐約1hr跨空窗(標籤00、01、03、04時, 時差皆1小時); 跨重疊(標籤01時重複 ⇒ 同一時刻 ⇒ 拋)
@@ -80,7 +80,7 @@ let casesOf = () => {
 
 describe('ott(時間函數: makeOtt即回測套件之buildOtt; 衍生運算以epoch毫秒)', function() {
 
-    let fdTmp = buildFdTmp('ott') //測試之暫存根(test/_tmp/ott_*); 本檔不寫檔, 僅供cfg.root, after刪除
+    let fdTmp = buildFdTmp('ott') //測試之暫存根(test/_tmp/ott_*); 供cfg.root與一個最小之先觸快取檔, after刪除
     after(() => {
         fs.rmSync(fdTmp, { recursive: true, force: true })
     })
@@ -184,7 +184,7 @@ describe('ott(時間函數: makeOtt即回測套件之buildOtt; 衍生運算以ep
 
     it('O4～O6 收棒判定、洞之標籤、出場裁切點與格線核對: 主機時區(UTC、台北、紐約、倫敦; 子行程env.TZ, 斷言偏移生效) × 目標時區(台北、紐約)皆與epoch毫秒之推算相同', async function() {
         this.timeout(120000)
-        let { cs, ex } = casesOf()
+        let { cs, ex } = casesOf(writeCacheStub(path.join(fdTmp, 'cacheStub.json')))
         assert.ok(cs.filter((c) => c.kind === 'bar').length === STARTS.length * 3 && ex.some((v) => v === true) && ex.some((v) => v === false), '前提: 收棒之案含已收與未收')
         assert.strictEqual(labelOf(instantOf('2026-11-01T01:30:00', 'America/New_York') + 3600000, 'America/New_York'), '2026-11-01T01:30:00', '前提: 重疊之起點, 下一根之標籤與起點相同(以較早辨識)')
         for (let h of HOSTS) {

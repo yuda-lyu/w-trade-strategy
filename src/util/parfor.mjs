@@ -14,7 +14,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
  *   2. 收{ k, job } → 計算 → 回{ k, r }
  *   3. 單job失敗回{ k, err }(err為字串) → 不炸批，主程序印錯後續跑
  *   4. worker載入/init失敗 → 整批fail-fast拋錯
- *   5. worker不得自行退出；整批完成前之任何退出、建立失敗、結果反序列化失敗、job無法結構化複製、cb拋錯 → 皆整批fail-fast拋錯並terminate全部worker
+ *   5. worker不得自行退出；整批完成前之任何退出、建立失敗、結果反序列化失敗、job無法結構化複製、cb拋錯 → 皆整批fail-fast拋錯並terminate全部worker(所擲之值原樣為拒絕之原因，為null、undefined、0等者亦為失敗)
  *   6. worker entry須綁parentPort.on('messageerror', (err) => { throw err })
  *
  * @function
@@ -23,7 +23,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
  * @param {Object} [opt={}] 輸入設定物件，預設{}；給了而非一般物件(null、陣列、函數、字串、數字、類別實例等)者一律視為未給，各鍵取預設
  * @param {Integer} [opt.takeLimit=os.availableParallelism()-1] 輸入同時worker數正整數，至少1；非正整數者取預設
  * @param {*} [opt.initData] 輸入經workerData一次性注入每個worker的共享唯讀資料
- * @param {Function} [opt.cb=null] 輸入每個job完成即時回呼函數cb(r, k)，job失敗時r為undefined
+ * @param {Function} [opt.cb=null] 輸入每個job完成即時回呼函數cb(r, k, err)，job失敗時r為undefined、err為worker回報之失敗原因字串，成功時err為undefined
  * @param {Boolean} [opt.returnResult=false] 輸入是否回傳results陣列布林值
  * @returns {Promise} 回傳Promise，opt.returnResult為true時resolve為results陣列，否則為undefined
  * @example
@@ -61,7 +61,8 @@ async function parfor(fpWorker, jobs, opt = {}) {
         let done = 0
         let settled = false
 
-        let finish = (err) => {
+        //finish, 結束整批: fail為null即成功, 失敗者給{ err }; 以有無fail判定, 不以錯誤值之真假判定(所擲之值可為null、undefined、0、''等)
+        let finish = (fail = null) => {
             if (settled) {
                 return
             }
@@ -69,8 +70,8 @@ async function parfor(fpWorker, jobs, opt = {}) {
             for (let wk of workers) {
                 wk.terminate()
             }
-            if (err) {
-                reject(err)
+            if (fail !== null) {
+                reject(fail.err)
             }
             else {
                 resolve()
@@ -86,7 +87,7 @@ async function parfor(fpWorker, jobs, opt = {}) {
                 wk.postMessage({ k, job: jobs[k] })
             }
             catch (err) {
-                finish(err)
+                finish({ err })
             }
         }
 
@@ -101,18 +102,19 @@ async function parfor(fpWorker, jobs, opt = {}) {
                     if (settled) {
                         return
                     }
-                    if (m && typeof m.err === 'string') {
-                        console.error(`parfor: job ${m.k} 失敗(不炸批):`, m.err)
+                    let err = m && typeof m.err === 'string' ? m.err : undefined
+                    if (err !== undefined) {
+                        console.error(`parfor: job ${m.k} 失敗(不炸批):`, err)
                     }
                     else if (results) {
                         results[m.k] = m.r
                     }
                     if (cb) {
                         try {
-                            cb(m && typeof m.err === 'string' ? undefined : m.r, m.k)
+                            cb(err !== undefined ? undefined : m.r, m.k, err)
                         }
-                        catch (err) {
-                            finish(err)
+                        catch (e) {
+                            finish({ err: e })
                             return
                         }
                     }
@@ -125,21 +127,21 @@ async function parfor(fpWorker, jobs, opt = {}) {
                     }
                 })
                 wk.on('error', (err) => {
-                    finish(err)
+                    finish({ err })
                 })
                 wk.on('messageerror', (err) => {
-                    finish(err)
+                    finish({ err })
                 })
                 wk.on('exit', (code) => {
                     if (!settled) {
-                        finish(new Error(`parfor: worker 非預期退出(code ${code})`))
+                        finish({ err: new Error(`parfor: worker 非預期退出(code ${code})`) })
                     }
                 })
                 assign(wk)
             }
         }
         catch (err) {
-            finish(err)
+            finish({ err })
         }
     })
 

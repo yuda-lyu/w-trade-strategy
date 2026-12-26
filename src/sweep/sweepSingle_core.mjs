@@ -3,13 +3,13 @@ import isnum from 'wsemi/src/isnum.mjs'
 import genTid from 'w-trade-solve/src/genTid.mjs'
 import genSid from 'w-trade-solve/src/genSid.mjs'
 import calcOrdersSummarySimple from 'w-trade-backtest/src/calcOrdersSummarySimple.mjs'
-import loadKLinesTpSl from 'w-trade-backtest/src/loadKLinesTpSl.mjs'
 import calcOS from './calcOrdersStability.mjs'
+import { loadCheckedCache } from '../cache/readCache.mjs'
 import { eqYrOf } from './common.mjs'
 
 
 //單因子普測之worker核心工廠(設定由sc注入)
-//  createCore(sc) → core(job): 對「一個因子」跑long/short × tpsl × th × sym全掃描, 每方向選best等效年化策略
+//  createCore(sc) → core(job): 對「一個因子」跑mode(快取所建之方向) × tpsl × th × sym全掃描, 每方向選best等效年化策略
 //  job = { factor, arr, numTradeFinMin, useAssm, usePlateau }
 //    · arr: 該因子訓練期序列(主程序讀好傳入)
 //    · numTradeFinMin: best納入比較的已平倉筆數門檻(須大於此值)
@@ -31,7 +31,8 @@ import { eqYrOf } from './common.mjs'
  */
 let createCore = (sc) => {
 
-    let tbl = loadKLinesTpSl(sc.fpCache)
+    //tbl, 先觸快取; 須與主程序所檢核者為同一份, 不符即拋錯(整批拒絕而不清空輸出夾)
+    let tbl = loadCheckedCache(sc)
 
     //trTimes, 訓練期bar時間(升序)
     let trTimes = Object.keys(tbl.bars).filter((t) => t >= sc.tr.ts && t <= sc.tr.te)
@@ -118,7 +119,7 @@ let createCore = (sc) => {
         let usePlateau = get(job, 'usePlateau', false)
 
         let strategies = []
-        for (let mode of ['long', 'short']) {
+        for (let mode of sc.modes) { //只掃描快取所建之方向
 
             let ths = mode === 'long' ? sc.thsLong : sc.thsShort
 

@@ -1,17 +1,21 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
+import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
+import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
+import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
 import normalizeCfg from '../src/cfg.mjs'
 import buildOhlc from '../src/data/buildOhlc.mjs'
 import buildParams from '../src/params/buildParams.mjs'
-import buildCache from '../src/cache/buildCache.mjs'
+import buildCache, { fpCacheOf } from '../src/cache/buildCache.mjs'
 import sweepSingle from '../src/sweep/sweepSingle.mjs'
 import sweepPairs from '../src/sweep/sweepPairs.mjs'
 import { createSolver, solve } from '../src/solve/solve.mjs'
 import { prepareSolve } from '../src/solve/solveRound.mjs'
 import recomputeStrategies from '../src/recompute/recomputeStrategies.mjs'
 import { checkBasis, commitBasis } from '../src/util/basis.mjs'
-import { ensureFolder, writeJson, cleanFolder } from '../src/util/fsx.mjs'
+import { ensureFolder, writeJson, removeFile, cleanFolder } from '../src/util/fsx.mjs'
 import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
 
 
@@ -65,6 +69,11 @@ let failsWith = (msg, code) => (e) => {
     assert.strictEqual(e.code, code)
     assert.ok(!e.message.includes(fdTmp))
     return true
+}
+//preCode, wsemi之檔案函數對同一目標之預檢拒收所帶之錯誤碼(回說明字串者無): 本套件原樣轉帶而不補造, 故以所裝wsemi之回傳為期望值(依其版本有無)
+let preCode = (r) => {
+    assert.ok(r.error, '前提: 該目標確被拒收')
+    return r.error.code
 }
 let msgCreate = (name) => `invalid ${name}: must allow creating the folder`
 let msgWrite = (name) => `invalid ${name}: must allow writing files`
@@ -138,17 +147,17 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             assert.deepStrictEqual(fs.readdirSync(d), ['c.json'])
         })
 
-        it('W01、W02 目標被資料夾占用(真實不可寫): 寫入前之預檢拒收, 固定訊息、無code, 該夾內容不變, 不留暫存檔', async function() {
+        it('W01、W02 目標被資料夾占用(真實不可寫): 寫入前之預檢拒收, 固定訊息、不補造code, 該夾內容不變, 不留暫存檔', async function() {
             let d = freshDir()
             let fp = path.resolve(d, 'd.json')
             fs.mkdirSync(fp)
             fs.writeFileSync(path.resolve(fp, 'keep.txt'), 'k4', 'utf8')
-            //wsemi(1.9.91起)之fsWriteTextAtomic於建立暫存檔前即拒收非檔案之目標(回說明字串, 非系統錯誤), 故無code; 本套件不補造錯誤碼
-            await assert.rejects(async () => writeJson(fp, [5], { name: 'cfg.fds.param' }), failsWith(msgWrite('cfg.fds.param'), undefined))
+            //wsemi(1.9.91起)之fsWriteTextAtomic於建立暫存檔前即拒收非檔案之目標(回說明字串之版本無code); 本套件不補造錯誤碼
+            await assert.rejects(async () => writeJson(fp, [5], { name: 'cfg.fds.param' }), failsWith(msgWrite('cfg.fds.param'), preCode(fsWriteTextAtomic(fp, 'x'))))
             assert.deepStrictEqual([fs.readdirSync(d), fs.readdirSync(fp)], [['d.json'], ['keep.txt']])
         })
 
-        it('W01、W02 目標為目錄連結: 寫入前之預檢拒收, 固定訊息、無code, 連結與指向處不變, 不留暫存檔', async function() {
+        it('W01、W02 目標為目錄連結: 寫入前之預檢拒收, 固定訊息、不補造code, 連結與指向處不變, 不留暫存檔', async function() {
             let d = freshDir()
             let t = path.resolve(d, 't')
             fs.mkdirSync(t)
@@ -156,7 +165,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             let fp = path.resolve(d, 'lk.json')
             fs.symlinkSync(t, fp, isWin ? 'junction' : 'dir')
             links.push(fp)
-            await assert.rejects(async () => writeJson(fp, [5], { name: 'cfg.fds.meta' }), failsWith(msgWrite('cfg.fds.meta'), undefined))
+            await assert.rejects(async () => writeJson(fp, [5], { name: 'cfg.fds.meta' }), failsWith(msgWrite('cfg.fds.meta'), preCode(fsWriteTextAtomic(fp, 'x'))))
             assert.ok(fs.lstatSync(fp).isSymbolicLink())
             assert.deepStrictEqual([fs.readdirSync(d).sort(), fs.readdirSync(t), fs.readFileSync(path.resolve(t, 'keep.txt'), 'utf8')], [['lk.json', 't'], ['keep.txt'], 'k4b'])
         })
@@ -178,7 +187,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             await expectFault('mkdirSync', isSame(sub), 'EACCES', () => writeJson(path.resolve(sub, 'f.json'), [7], { name: 'cfg.fds.param' }), msgCreate('cfg.fds.param'))
             assert.deepStrictEqual(fs.readdirSync(d), [])
             fs.writeFileSync(sub, 'file8', 'utf8')
-            await assert.rejects(async () => writeJson(path.resolve(sub, 'g.json'), [8], { name: 'cfg.fds.param' }), failsWith(msgCreate('cfg.fds.param'), undefined))
+            await assert.rejects(async () => writeJson(path.resolve(sub, 'g.json'), [8], { name: 'cfg.fds.param' }), failsWith(msgCreate('cfg.fds.param'), preCode(fsCreateFolder(sub))))
             assert.strictEqual(fs.readFileSync(sub, 'utf8'), 'file8')
         })
 
@@ -197,6 +206,25 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
     })
 
 
+    describe('removeFile', function() {
+
+        it('W04 成功: 既有檔刪除, 不存在者視為已刪除, 同夾之他檔不變; W01 目標為資料夾者以固定訊息拒(未給name時訊息用file), 該夾內容不變', async function() {
+            let d = freshDir()
+            let fp = path.resolve(d, 'a.json')
+            fs.writeFileSync(fp, '{"i":1}', 'utf8')
+            fs.writeFileSync(path.resolve(d, 'b.json'), '{"i":2}', 'utf8')
+            assert.strictEqual(removeFile(fp), undefined)
+            assert.strictEqual(removeFile(fp), undefined) //已不存在
+            assert.deepStrictEqual(fs.readdirSync(d), ['b.json'])
+            let code = preCode(fsDeleteFileSafe(d))
+            await assert.rejects(async () => removeFile(d), failsWith(msgWrite('file'), code))
+            await assert.rejects(async () => removeFile(d, 'cfg.fds.meta'), failsWith(msgWrite('cfg.fds.meta'), code))
+            assert.deepStrictEqual(fs.readdirSync(d), ['b.json'])
+        })
+
+    })
+
+
     describe('ensureFolder與cleanFolder', function() {
 
         it('W01 ensureFolder: 目錄連結(非實體資料夾)與檔案占用皆以固定訊息拒, 指向處不變', async function() {
@@ -207,10 +235,10 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             let link = path.resolve(d, 'lk')
             fs.symlinkSync(t, link, isWin ? 'junction' : 'dir')
             links.push(link)
-            assert.throws(() => ensureFolder(link, 'cfg.fds.ohlc'), failsWith(msgCreate('cfg.fds.ohlc'), undefined))
+            assert.throws(() => ensureFolder(link, 'cfg.fds.ohlc'), failsWith(msgCreate('cfg.fds.ohlc'), preCode(fsCreateFolder(link))))
             let f = path.resolve(d, 'f')
             fs.writeFileSync(f, 'f11', 'utf8')
-            assert.throws(() => ensureFolder(f, 'cfg.fds.meta'), failsWith(msgCreate('cfg.fds.meta'), undefined))
+            assert.throws(() => ensureFolder(f, 'cfg.fds.meta'), failsWith(msgCreate('cfg.fds.meta'), preCode(fsCreateFolder(f))))
             assert.deepStrictEqual([fs.readdirSync(t), fs.readFileSync(f, 'utf8')], [['keep.txt'], 'f11'])
             //只判定路徑最末段: 上層經目錄連結之實體資料夾照常建立、寫入與清空
             let under = path.resolve(link, 'sub9')
@@ -236,7 +264,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             assert.ok(fs.statSync(deep).isDirectory())
         })
 
-        it('W01、W02 cleanFolder: 刪除失敗(EPERM)固定訊息與code, 內容不變; 檔案占用、目錄連結以清除訊息拒(預檢拒收, 無code)', async function() {
+        it('W01、W02 cleanFolder: 刪除失敗(EPERM)固定訊息與code, 內容不變; 檔案占用、目錄連結以清除訊息拒(預檢拒收, 不補造code)', async function() {
             let d = freshDir()
             let fd = path.resolve(d, 'out')
             fs.mkdirSync(fd)
@@ -245,7 +273,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             assert.deepStrictEqual(snapFiles(fd), { 'old.json': '[12]' })
             let f = path.resolve(d, 'f')
             fs.writeFileSync(f, 'f13', 'utf8')
-            assert.throws(() => cleanFolder(f, 'opt.fdTar'), failsWith(msgClean('opt.fdTar'), undefined))
+            assert.throws(() => cleanFolder(f, 'opt.fdTar'), failsWith(msgClean('opt.fdTar'), preCode(fsDeleteFolder(f))))
             assert.strictEqual(fs.readFileSync(f, 'utf8'), 'f13')
             let t = path.resolve(d, 't')
             fs.mkdirSync(t)
@@ -253,7 +281,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             let link = path.resolve(d, 'lk')
             fs.symlinkSync(t, link, isWin ? 'junction' : 'dir')
             links.push(link)
-            assert.throws(() => cleanFolder(link, 'opt.fdTar'), failsWith(msgClean('opt.fdTar'), undefined))
+            assert.throws(() => cleanFolder(link, 'opt.fdTar'), failsWith(msgClean('opt.fdTar'), preCode(fsDeleteFolder(link))))
             assert.deepStrictEqual([fs.lstatSync(link).isSymbolicLink(), fs.readdirSync(t), fs.readFileSync(path.resolve(t, 'keep.txt'), 'utf8')], [true, ['keep.txt'], 'k13b'])
         })
 
@@ -331,9 +359,62 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             let fdP = path.resolve(freshDir(), 'param')
             await expectFault('mkdirSync', isSame(fdP), 'EACCES', () => buildCache(withFds({ param: fdP })), msgCreate('cfg.fds.param'))
             let fpMeta = path.resolve(c.fds.meta, 'cache.json')
-            let before = fs.readFileSync(fpMeta, 'utf8')
             await expectFault('writeFileSync', isFileOrTmp(fpMeta), 'ENOSPC', () => buildCache(c, { force: true }), msgWrite('cfg.fds.meta'))
-            assert.strictEqual(fs.readFileSync(fpMeta, 'utf8'), before)
+            assert.deepStrictEqual([fs.existsSync(fpMeta), tmps(c.fds.meta)], [false, []]) //前次之紀錄於建置前即失效, 不留(否則以舊設定再執行即認可新快取)
+            assert.strictEqual((await buildCache(c)).changed, true) //再執行即重建
+            assert.strictEqual((await buildCache(c)).changed, false)
+        })
+
+        it('W01～W03 buildCache之前次紀錄: 刪除失敗、刪除後仍在或讀不到其狀態者以寫入失敗之訊息throw而不重建, 快取與紀錄逐位元組不變', async function() {
+            this.timeout(120000)
+            let fpMeta = path.resolve(c.fds.meta, 'cache.json')
+            let files = () => [fpMeta, fpCacheOf(c)].map((fp) => fs.readFileSync(fp, 'utf8'))
+            await buildCache(c)
+            let s0 = files()
+            for (let code of ['EPERM', 'EACCES', 'EBUSY']) {
+                await expectFault('unlinkSync', isSame(fpMeta), code, () => buildCache(c, { force: true }), msgWrite('cfg.fds.meta'))
+                assert.deepStrictEqual(files(), s0, code)
+            }
+            //回報成功而檔案仍在(刪除函數讀不到狀態時可能當成不存在): 由其後之確認判出, 無系統錯誤可帶
+            let un = fs.unlinkSync
+            let hits = 0
+            fs.unlinkSync = (p, ...x) => {
+                if (path.resolve(String(p)) === fpMeta) {
+                    hits += 1
+                    return undefined
+                }
+                return un.call(fs, p, ...x)
+            }
+            try {
+                await assert.rejects(buildCache(c, { force: true }), failsWith(msgWrite('cfg.fds.meta'), undefined))
+            }
+            finally {
+                fs.unlinkSync = un
+            }
+            assert.ok(hits > 0, '前提: 確經刪除')
+            assert.deepStrictEqual(files(), s0)
+            //刪除後讀不到其狀態
+            let gone = false
+            let lst = fs.lstatSync
+            fs.unlinkSync = (p, ...x) => {
+                let r = un.call(fs, p, ...x)
+                gone = gone || path.resolve(String(p)) === fpMeta
+                return r
+            }
+            fs.lstatSync = (p, ...x) => {
+                if (gone && path.resolve(String(p)) === fpMeta) {
+                    throw Object.assign(new Error(`EBUSY: native message ${fdTmp}`), { code: 'EBUSY' })
+                }
+                return lst.call(fs, p, ...x)
+            }
+            try {
+                await assert.rejects(buildCache(c, { force: true }), failsWith(msgWrite('cfg.fds.meta'), 'EBUSY'))
+            }
+            finally {
+                Object.assign(fs, { unlinkSync: un, lstatSync: lst })
+            }
+            assert.strictEqual(fs.readFileSync(fpCacheOf(c), 'utf8'), s0[1])
+            assert.strictEqual((await buildCache(c)).changed, true) //紀錄已不存在, 排除後重建
         })
 
         for (let [fnName, sweep, dflt, opt] of [['sweepSingle', sweepSingle, 'strategiesP1', swOpt], ['sweepPairs', sweepPairs, 'strategiesP2', p2Opt]]) {

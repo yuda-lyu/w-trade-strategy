@@ -29,6 +29,7 @@ import { quickDetOf } from './tools/solveDet.mjs'
 //  nm之取法(opt.nmScope: 'key'為同一輸出欄各期別共用一組(預設)、'period'為各期別各自一組; opt.nmStat: 'meanStd'為平均與標準差(預設)、'medianIqr'為中位數與(q75 − q25) ÷ 1.349): 兩者皆為預設時與1.0.39逐位元組相同(meta/params.json不含此二欄); 非預設時凍結於meta.nmScope與meta.nmStat, byPeriod只收n(該期別於nm期間內之有效值個數)至少50(固定下限, 不設選項)且尺度大於0之期別, 其餘沿用鍵層; 已凍結者沿用(須recalibrate才改); 給了而無效即throw固定訊息(不含輸入值, 先於任何建夾與寫檔); meta內凍結之值無效亦throw固定訊息; 鍵層尺度不可用時之警告log寫實際採用之avg與std
 //  index側optMethod校正結果凍結於meta.optMethod
 //  extraDefs+calcs可擴充自訂method; series直接寫入
+//  成交量欄之擴增(規則帳本TS-51): Volumn與TakerBuyBaseAssetVolume任一為缺值者, 由二者相減、相除所得之5欄皆為null而不當0計算, 該根即無值
 
 
 let fdTmp = buildFdTmp('buildParams')
@@ -78,6 +79,47 @@ describe('buildParams', function() {
         assert.deepStrictEqual(abs.map(tag).sort(), LEGACY_OUTS.map((x) => `price_vbs|${x.method}Abs|${x.keyIn}`).sort())
         //目錄為公開匯出, 檔頭之格式: 各method帶optMethod(null=無)
         assert.ok(CATALOG.every((d) => d.methods.every((m) => Object.prototype.hasOwnProperty.call(m, 'optMethod'))))
+    })
+
+    it('成交量欄之擴增: 任一來源欄為缺值(null、undefined、空字串、NaN、非數字字串)者, 由其相減相除所得之各欄皆為null而不當0; 數字字串不是缺值; 有值者照舊', function() {
+        let add = CATALOG.find((d) => d.id === 'price_vbs').funAddKeysIn
+        let cal = (Volumn, TakerBuyBaseAssetVolume) => {
+            let v = add({ Volumn, TakerBuyBaseAssetVolume })
+            return [v.volumnSell, v.volumnDiff, v.vbr, v.vsr, v.vdr]
+        }
+        assert.deepStrictEqual(cal(1000, 600), [400, 200, 0.6, 0.4, 0.2])
+        assert.deepStrictEqual(cal('1000', '600'), cal(1000, 600))
+        assert.deepStrictEqual(cal(1000, 0), [1000, -1000, 0, 1, -1]) //0為實際之值, 不是缺值
+        for (let miss of [null, undefined, '', ' ', NaN, Infinity, 'x', true]) {
+            for (let [a, b] of [[1000, miss], [miss, 600], [miss, miss]]) {
+                assert.deepStrictEqual(cal(a, b), [null, null, null, null, null], `${String(a)} ${String(b)}`)
+                let v = add({ Volumn: a, TakerBuyBaseAssetVolume: b })
+                assert.ok(Object.is(v.volumn, a) && Object.is(v.volumnBuy, b), '來源欄為原值')
+            }
+        }
+    })
+
+    it('K線之成交量缺值: price_vbs由相減相除所得之各序列於該根無值, 且各缺值寫法之結果相同(不當0計算)', async function() {
+        this.timeout(120000)
+        let sers = []
+        for (let [i, miss] of [null, '', undefined].entries()) {
+            let { cfg, arrP } = cfgOf(fdTmp, 120, { root: path.resolve(fdTmp, `vbsMiss${i}`) })
+            let t = arrP[60].time
+            arrP[60].TakerBuyBaseAssetVolume = miss
+            let c = normalizeCfg(cfg)
+            await buildOhlc(c)
+            let r = await buildParams(c, { only: ['price_vbs'] })
+            let ser = Object.fromEntries(r.keys.filter((k) => /^price_vbs_/.test(k)).map((k) => [k, JSON.parse(fs.readFileSync(path.resolve(c.fds.param, `${k}.json`), 'utf8'))]))
+            let ks = Object.keys(ser).filter((k) => /^price_vbs_(volumnSell|volumnDiff|vbr|vsr|vdr)_/.test(k))
+            assert.ok(ks.length > 0)
+            for (let k of ks) {
+                assert.ok(ser[k].length > 0 && !ser[k].some((v) => v.time === t && v.param !== null), k)
+            }
+            assert.ok(ser.price_vbs_volumn_param_maNorm_1day.some((v) => v.time === t && Number.isFinite(v.param)), '對照: 只依有值之欄者照常')
+            sers.push(ser)
+        }
+        assert.deepStrictEqual(sers[1], sers[0])
+        assert.deepStrictEqual(sers[2], sers[0])
     })
 
     it('停用之輸出於新建之工作根: 不寫序列、不寫nm; volumnDiff與vdr改為maNormAbs、emaNormAbs、vecNormAbs; 序列 = (手算原值 − nm.avg) / nm.std; 買賣互換(差額整列變號)時原值亦整列變號', async function() {
@@ -290,18 +332,31 @@ describe('buildParams', function() {
         assert.ok(Math.abs(ser[0].param - e) < 1e-9 * (1 + Math.abs(e)), `期望 ${e} 實得 ${ser[0].param}`)
     })
 
-    it('停用之輸出之判定讀meta: meta為壞檔、非物件或nm非物件者視為無凍結值(同新建之工作根), 不拋錯, 其餘輸出照常重算', async function() {
+    it('停用之輸出之判定讀meta: meta為壞檔、非物件或nm非物件者拒絕(不視為無凍結值), 該檔與停用輸出之序列逐位元組不變; 還原後照常延長; 自行刪檔者同新建之工作根', async function() {
         this.timeout(240000)
-        let all = genArrPrice(500)
+        let all = genArrPrice(560)
         let mkC = mkRoot('lgBad', all)
         let c = await mkC(500)
         await buildParams(c, { defs: OLD_VBS, only: ['price_vbs'] })
+        let fpMeta = path.resolve(c.fds.meta, 'params.json')
+        let fpLg = path.resolve(c.fds.param, `${LG_KEY}.json`)
+        let raw = fs.readFileSync(fpMeta, 'utf8')
+        let bufLg = fs.readFileSync(fpLg)
         for (let text of ['{', '[1]', '"x"', '5', 'null', '{"nm":5}', '{"nm":"x"}', '{"nm":[1]}']) {
-            fs.writeFileSync(path.resolve(c.fds.meta, 'params.json'), text, 'utf8')
-            let r = await buildParams(c, { only: ['price_vbs'] })
-            assert.deepStrictEqual(Object.keys(r.meta.nm).filter((k) => LEGACY_NM.includes(k)), [], text)
-            assert.strictEqual(r.nmComputed, 15 + 6, text)
+            fs.writeFileSync(fpMeta, text, 'utf8')
+            await assert.rejects(buildParams(c, { only: ['price_vbs'] }), (e) => e.message === 'invalid meta/params.json: must be the file this package wrote, or not exist', text)
+            assert.strictEqual(fs.readFileSync(fpMeta, 'utf8'), text)
+            assert.ok(fs.readFileSync(fpLg).equals(bufLg), text)
         }
+        fs.writeFileSync(fpMeta, raw, 'utf8')
+        let c2 = await mkC(560)
+        await buildParams(c2, { only: ['price_vbs'] })
+        assert.deepStrictEqual(LEGACY_NM.filter((k) => !(k in readMeta(c2).nm)), [])
+        assert.strictEqual(lastOf(c2, LG_KEY), all[559].time)
+        fs.rmSync(fpMeta)
+        let r = await buildParams(c2, { only: ['price_vbs'] })
+        assert.deepStrictEqual(Object.keys(r.meta.nm).filter((k) => LEGACY_NM.includes(k)), [])
+        assert.strictEqual(r.nmComputed, 15 + 6)
     })
 
     it('buildKp: maNormAbs、emaNormAbs、vecNormAbs各接到calcMa、calcEma、calcVec之normBase meanAbs(同直接呼叫、異於以當根值為分母者), intervalSec照常併入', async function() {
@@ -1764,12 +1819,115 @@ describe('buildParams', function() {
                 }
             })
 
-            it('定義自帶nm之byPeriod無效 ⇒ 由dataConvert檢核而reject(固定訊息)、不寫meta/params.json', async function() {
+            it('定義自帶nm之byPeriod無效 ⇒ reject(固定訊息)、不寫meta/params.json', async function() {
                 for (let [i, bad] of [{ p1: { avg: 1, std: 0 } }, { p1: { avg: '1', std: 2 } }, 'x', [], { p1: null }].entries()) {
                     let c = await mkRoot(`nm-self-bad${i}`)
                     await assert.rejects(buildParams(c, { defs: [defMyx('price_ohlc_myx', { avg: 3, std: 5, byPeriod: bad })], calcs: { myx: calcMyx } }), { message: MSG_BY_PERIOD }, `案${i}`)
                     assert.ok(!fs.existsSync(path.resolve(c.fds.meta, 'params.json')), `案${i}`)
                 }
+            })
+
+            describe('定義自帶之nm於採用前檢查', function() {
+
+                //規格: 將凍結於meta/params.json者與讀回時同一檢查, 不合者以固定訊息拋出且不寫檔; keyIn不在定義之keysIn內之輸出(不計算、不經dataConvert檢核)亦同
+                let MSG_AVG = 'invalid deal.nm.avg: must be a finite number'
+                let MSG_STD = 'invalid deal.nm.std: must be a finite number greater than 0'
+                let bads = [
+                    [{ avg: Infinity, std: 1 }, MSG_AVG],
+                    [{ avg: 'Infinity', std: 1 }, MSG_AVG],
+                    [{ avg: '0x10', std: 1 }, MSG_AVG],
+                    [{ avg: 1, std: 0 }, MSG_STD],
+                    [{ avg: 1, std: -2 }, MSG_STD],
+                    [{ avg: 1, std: '0' }, MSG_STD],
+                    [{ avg: 1, std: Infinity }, MSG_STD],
+                    ...[{ p1: { avg: 1, std: 0 } }, { p1: { avg: 1 } }, { p1: null }, { p1: { avg: 1, std: 2 }, p2: { avg: Infinity, std: 2 } }, 'x', []].map((v) => [{ avg: 1, std: 2, byPeriod: v }, MSG_BY_PERIOD]),
+                    //數字字串: 型別不是數值
+                    [{ avg: '1', std: 2 }, MSG_AVG],
+                    [{ avg: 1, std: '2' }, MSG_STD],
+                    [{ avg: '1', std: '2' }, MSG_AVG],
+                    [{ avg: '1', std: '2', byPeriod: { p1: { avg: 1, std: 2 } } }, MSG_AVG],
+                    ...[{ p1: { avg: '1', std: 2 } }, { p1: { avg: 1, std: '2' } }, { p1: { avg: 1, std: 2 }, p2: { avg: '0', std: '2' } }].map((v) => [{ avg: 1, std: 2, byPeriod: v }, MSG_BY_PERIOD]),
+                ]
+                let calcOwn = async (arr) => [{ period: 'p1', len: 1, vs: arr.map((v, i) => ({ time: v.time, X: Math.sin(i), Y: Math.cos(i) })) }]
+                //optOf, 前一個定義由數據計算, 後一個定義之Y自帶nm而其keyIn為所給者(定義之keysIn只有Close)
+                let optOf = (keyIn, nm, ov = {}) => ({
+                    calcs: { myx: calcMyx, own: calcOwn },
+                    defs: [
+                        defMyx(),
+                        { id: 'price_ohlc_own', cointpe: 'price', keyKind: 'ohlc', fields: ['Close'], keysIn: ['Close'], methods: [{ method: 'own', deals: [{ keyIn: 'Close', keyOut: 'X' }, { keyIn, keyOut: 'Y', nm }] }] },
+                    ],
+                    ...ov,
+                })
+                let nkOwn = (keyIn) => nmKeyOf({ id: 'price_ohlc_own' }, 'own', keyIn, 'Y')
+                //snapRoot, 工作根下全部檔之內容
+                let snapRoot = (c) => Object.fromEntries(fs.readdirSync(c.root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => {
+                    let fp = path.join(e.parentPath, e.name)
+                    return [path.relative(c.root, fp), createHash('sha256').update(fs.readFileSync(fp)).digest('hex')]
+                }).sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+                //mkRootOpen, 須寫口徑標記之工作根(尚未寫)
+                let mkRootOpen = async (name) => {
+                    let c = normalizeCfg({ ...cfgOf(fdTmp, 400, { root: path.resolve(fdTmp, name) }).cfg, timeBasis: 'open' })
+                    await buildOhlc(c)
+                    return c
+                }
+
+                for (let keyIn of ['Close', 'Open']) {
+
+                    it(`無效者拒絕而不寫任何檔(含口徑標記與前一個定義之序列), 連跑兩次結果相同; keyIn${keyIn === 'Close' ? '在' : '不在'}定義之keysIn內`, async function() {
+                        let c = await mkRootOpen(`nm-own-bad-${keyIn}`)
+                        let s0 = snapRoot(c)
+                        assert.ok(!Object.keys(s0).some((f) => f.endsWith('basis.json')), '前提: 尚無口徑標記')
+                        for (let [i, [nm, msg]] of bads.entries()) {
+                            for (let round of [1, 2]) {
+                                await assert.rejects(buildParams(c, optOf(keyIn, nm)), { message: msg }, `案${i} 第${round}次`)
+                                assert.deepStrictEqual(snapRoot(c), s0, `案${i} 第${round}次`)
+                            }
+                        }
+                        assert.ok((await buildParams(c, optOf(keyIn, { avg: 1, std: 2 }))).nKeys > 0, '改正後照常')
+                    })
+
+                }
+
+                it('有效者(含keyIn不在定義之keysIn內者、byPeriod為空物件者)原樣凍結, 其後各次執行照常沿用', async function() {
+                    for (let [i, nm] of [{ avg: 1, std: 2 }, { avg: -3, std: 1e-9, byPeriod: { p1: { avg: 0, std: 5 } } }, { avg: 0, std: 1, byPeriod: {} }].entries()) {
+                        let c = await mkRoot(`nm-own-ok${i}`)
+                        let r = await buildParams(c, optOf('Open', nm))
+                        assert.deepStrictEqual(r.meta.nm[nkOwn('Open')], nm)
+                        let s0 = paramShas(c)
+                        let r2 = await buildParams(c, optOf('Open', nm))
+                        assert.strictEqual(r2.nmComputed, 0)
+                        assert.deepStrictEqual(r2.meta.nm, r.meta.nm)
+                        assert.deepStrictEqual(paramShas(c), s0)
+                    }
+                })
+
+                it('讀回之meta所凍結者為數字字串(先前版本所寫)時照收, 其後各次執行照常; 同值由定義帶入者則拒絕', async function() {
+                    let c = await mkRoot('nm-own-str')
+                    let nmStr = { avg: '1', std: '2', byPeriod: { p1: { avg: '0', std: '5' } } }
+                    let r = await buildParams(c, optOf('Open', { avg: 1, std: 2 }))
+                    let fpMeta = path.resolve(c.fds.meta, 'params.json')
+                    fs.writeFileSync(fpMeta, JSON.stringify({ ...r.meta, nm: { ...r.meta.nm, [nkOwn('Open')]: nmStr } }), 'utf8')
+                    for (let nm of [{ avg: 1, std: 2 }, nmStr]) { //已凍結者不檢查定義所帶之值
+                        let r2 = await buildParams(c, optOf('Open', nm))
+                        assert.deepStrictEqual([r2.nmComputed, r2.meta.nm[nkOwn('Open')]], [0, nmStr])
+                    }
+                    await assert.rejects(buildParams(await mkRoot('nm-own-str2'), optOf('Open', nmStr)), { message: MSG_AVG })
+                })
+
+                it('meta已凍結者沿用凍結之值, 不採用亦不檢查定義所帶者; opt.recalibrate重算時採用故拒絕, 凍結之值與序列不變', async function() {
+                    for (let keyIn of ['Close', 'Open']) {
+                        let c = await mkRoot(`nm-own-had-${keyIn}`)
+                        let good = { avg: 1, std: 2 }
+                        let bad = { avg: 1, std: 0 }
+                        await buildParams(c, optOf(keyIn, good))
+                        let r = await buildParams(c, optOf(keyIn, bad))
+                        assert.deepStrictEqual([r.nmComputed, r.meta.nm[nkOwn(keyIn)]], [0, good], keyIn)
+                        let s0 = snapRoot(c)
+                        await assert.rejects(buildParams(c, optOf(keyIn, bad, { recalibrate: true })), { message: MSG_STD }, keyIn)
+                        assert.deepStrictEqual(snapRoot(c), s0, keyIn)
+                    }
+                })
+
             })
 
         })

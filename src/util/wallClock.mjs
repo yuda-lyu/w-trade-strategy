@@ -69,5 +69,41 @@ let chkWallClockBound = (t, timeZone, name) => {
 }
 
 
-export { wallClockKindOf, chkWallClockBound }
+/**
+ * 牆鐘標籤陣列內是否有落在時區之空窗者(wallClockKindOf為'skipped')
+ *
+ * 結果同逐一以wallClockKindOf判定；為免逐一判定之耗時(4萬個標籤約0.6秒)，只判定當日或次日有時差變更者(該日00:00至次日00:00不為24小時，或無從換算者)：空窗必在其中一日之內(跨午夜之空窗，後半之日不足24小時)
+ * 非時間字串('YYYY-MM-DDTHH:mm:ss')者不在此檢(由各入口之格式檢核處理)
+ *
+ * @function
+ * @param {Array} ts 輸入牆鐘標籤字串陣列
+ * @param {String} timeZone 輸入IANA時區名稱字串
+ * @returns {Boolean} 回傳是否有落在空窗者之布林值
+ * @example
+ *
+ * console.log(hasSkippedTime(['2026-03-08T01:00:00', '2026-03-08T02:00:00'], 'America/New_York'), hasSkippedTime(['2026-03-08T01:00:00', '2026-03-08T03:00:00'], 'America/New_York'), hasSkippedTime(['2026-03-08T02:00:00'], 'Asia/Taipei'))
+ * // => true false false
+ *
+ */
+let hasSkippedTime = (ts, timeZone) => {
+    let msDay = 86400000
+    let kp = new Map() //各日00:00之epoch毫秒(同日之標籤只換算一次)
+    let ms0Of = (day) => {
+        if (!kp.has(day)) {
+            kp.set(day, time2msTZ(new Date(day).toISOString().slice(0, 19), timeZone))
+        }
+        return kp.get(day)
+    }
+    let isShift = (day) => ms0Of(day + msDay) - ms0Of(day) !== msDay
+    return ts.some((t) => {
+        if (!istime(t)) {
+            return false
+        }
+        let day = Date.parse(`${t.slice(0, 10)}T00:00:00Z`)
+        return (isShift(day) || isShift(day + msDay)) && wallClockKindOf(t, timeZone) === 'skipped'
+    })
+}
+
+
+export { wallClockKindOf, chkWallClockBound, hasSkippedTime }
 export default chkWallClockBound

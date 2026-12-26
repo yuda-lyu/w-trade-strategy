@@ -139,6 +139,9 @@ let prepareSolve = async (cfg, opt = {}) => {
         throw new Error(`cfg.train未給, 求解須指定訓練期`)
     }
 
+    //oml, 不得含非演算法設定之鍵(先於建夾)
+    chkOml(opt)
+
     //fdStrategies
     let vSt = pathOptOf(get(opt, 'fdStrategies'), 'opt.fdStrategies')
     let fdStrategies = vSt !== null ? path.resolve(vSt) : cfg.fds.strategies
@@ -226,14 +229,25 @@ let prepareSolve = async (cfg, opt = {}) => {
 let OML_BASIS_KEYS = Object.freeze(['thsCond', 'levelNumTradeBounds', 'intervalSec', 'timeBasis'])
 
 /**
- * 求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(`useRunStrategyBeforeSave`、`funRunStrategyCustomBeforeSave`)、序列提供者(`provideData`)
+ * 另有對應之opt.<鍵>而不屬最佳化演算法設定之求解選項鍵(opt.oml內不得出現): 方向、指標組成、因子過濾、止盈止損候選、存檔門檻與日誌開關
+ *
+ * 攤平時oml內之同名鍵會覆寫由opt.<鍵>檢測並轉傳者(如`thNumTrade`略過數值檢測，`funFilterKeysNorm`使訓練期內無數據之因子不被剔除)，與回報之mode、comps不符
+ *
+ * @type {Array}
+ */
+let OML_OPT_KEYS = Object.freeze(['mode', 'comps', 'funFilterKeysNorm', 'funFilterKeysIndex', 'funFilterKeysVolumn', 'thsTp', 'thsSl', 'thNumTrade', 'thRWin', 'thREquivalentCumuProfitOrLossFinalNormYear', 'useShowLog'])
+
+/**
+ * 求解器保留之鍵(opt.oml內不得出現): 存檔前之官方重跑之開關與回呼(`useRunStrategyBeforeSave`、`funRunStrategyCustomBeforeSave`)、序列提供者(`provideData`)、訓練期(`timeStart`、`timeEnd`)、本金與基礎單位(`uIni`、`unit`)、回測核心(`funRunStrategyCustom`)
+ *
+ * 訓練期只由cfg.train決定，本金與基礎單位只由cfg.settings決定，回測核心只由opt.engine決定：攤平時oml內之同名鍵會覆寫之(如`timeEnd`晚於訓練期終點者，以訓練期以後之資料率定，其後之前向驗證即不成立)，而回報與口徑標記皆看不出
  *
  * 口徑標記於首個策略存檔之前、由該回呼寫入(見runRound之funBeforeSave); 攤平時oml內之同名鍵會覆寫之(如`useRunStrategyBeforeSave: false`)，使存檔前不經官方重跑、不寫標記，策略於無標記下存檔(口徑標記與落地口徑皆被繞過)
  * `provideData`決定回測所讀之序列(由prepareSolve以cfg.fds建立、runRound交給w-trade-solve); 攤平時oml內之同名鍵會覆寫之，使求解讀cfg.fds以外之序列
  *
  * @type {Array}
  */
-let OML_RESERVED_KEYS = Object.freeze(['useRunStrategyBeforeSave', 'funRunStrategyCustomBeforeSave', 'provideData'])
+let OML_RESERVED_KEYS = Object.freeze(['useRunStrategyBeforeSave', 'funRunStrategyCustomBeforeSave', 'provideData', 'timeStart', 'timeEnd', 'uIni', 'unit', 'funRunStrategyCustom'])
 
 
 /**
@@ -289,10 +303,12 @@ let omlOf = (opt) => {
 
 
 /**
- * 檢測opt.oml(最佳化演算法設定，如Np、Ng，攤平後原樣傳遞)不含口徑鍵(OML_BASIS_KEYS)與求解器保留之鍵(OML_RESERVED_KEYS)
+ * 檢測opt.oml(最佳化演算法設定，如Np、Ng，攤平後原樣傳遞)不含口徑鍵(OML_BASIS_KEYS)、另有對應opt.<鍵>之求解選項鍵(OML_OPT_KEYS)與求解器保留之鍵(OML_RESERVED_KEYS)
  *
- * oml之鍵於攤平時會覆寫轉傳給w-trade-solve之同名口徑(thsCond、levelNumTradeBounds、intervalSec、timeBasis)，而工作根之口徑標記只記opt.<鍵>之值，故含口徑鍵者可繞過標記；含者即throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(固定訊息，不含輸入值)，口徑鍵一律以opt.<鍵>給(intervalSec、timeBasis由cfg決定)
- * 含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔; provideData: 決定回測所讀之序列，覆寫者使求解讀cfg.fds以外之序列)者即throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
+ * runRound交給w-trade-solve之鍵只有methodOml與random屬最佳化演算法設定而可置於oml，其餘皆拒；createSolver、prepareSolve、runRound皆先於建夾與任何取值呼叫本函數
+ *
+ * oml之鍵於攤平時會覆寫轉傳給w-trade-solve之同名口徑(thsCond、levelNumTradeBounds、intervalSec、timeBasis)，而工作根之口徑標記只記opt.<鍵>之值，故含口徑鍵者可繞過標記；含者即throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(固定訊息，不含輸入值)，口徑鍵一律以opt.<鍵>給(intervalSec、timeBasis由cfg決定)；OML_OPT_KEYS所列者同此訊息
+ * 含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔; provideData: 決定回測所讀之序列，覆寫者使求解讀cfg.fds以外之序列; 其餘見OML_RESERVED_KEYS)者即throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
  * oml為null、未給或非一般物件者不檢，亦不攤平(以omlOf取之：原本只排除null與非物件，陣列、Date、Map與類別實例仍被檢查並以其自有屬性攤平；現在這些視為未給；使用方須配合: 最佳化演算法設定須以一般物件給)
  *
  * @function
@@ -311,7 +327,7 @@ let chkOml = (opt) => {
         return
     }
     let ks = Object.keys(oml)
-    for (let k of OML_BASIS_KEYS) {
+    for (let k of [...OML_BASIS_KEYS, ...OML_OPT_KEYS]) {
         if (ks.includes(k)) {
             throw new Error(`invalid opt.oml.${k}: must be given as opt.${k}`)
         }
@@ -325,7 +341,7 @@ let chkOml = (opt) => {
 
 
 /**
- * 求解選項中原樣轉傳w-trade-solve之鍵(thsTp、thsSl、thsCond、levelNumTradeBounds): 給了(非null與undefined)即轉傳, 含非陣列、空陣列等無效值(由w-trade-solve檢測並拋錯, 不在此吞掉或改用預設)
+ * 求解選項中原樣轉傳w-trade-solve之鍵(thsTp、thsSl、thsCond、levelNumTradeBounds): 給了(非null、undefined與空陣列)即轉傳, 含非陣列、元素無效等無效值(由w-trade-solve檢測並拋錯, 不在此吞掉或改用預設); 空陣列為未給(同普測之tpsls、thsLong、thsShort), 不轉傳
  *
  * @function
  * @param {Object} opt 輸入求解設定物件
@@ -333,14 +349,15 @@ let chkOml = (opt) => {
  * @example
  *
  * console.log(JSON.stringify(solveFwdOf({ thsTp: 'x', thsSl: [], thsCond: [-1, 1], levelNumTradeBounds: null, thEqYr: 0.1 })))
- * // => {"thsTp":"x","thsSl":[],"thsCond":[-1,1]}
+ * // => {"thsTp":"x","thsCond":[-1,1]}
  *
  */
 let solveFwdOf = (opt) => {
     let o = {}
     for (let k of ['thsTp', 'thsSl', 'thsCond', 'levelNumTradeBounds']) {
-        if (opt[k] !== undefined && opt[k] !== null) {
-            o[k] = opt[k]
+        let v = opt[k]
+        if (v !== undefined && v !== null && !(Array.isArray(v) && v.length === 0)) {
+            o[k] = v
         }
     }
     return o
@@ -439,6 +456,9 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
 
     let t0 = Date.now()
 
+    //oml, 不得含非演算法設定之鍵(攤平會覆寫轉傳之口徑、範圍與回呼; createSolver與prepareSolve已先檢查, 直接呼叫者亦同), 先於任何取值
+    chkOml(opt)
+
     //random, 本輪之產生函數(createSolver給opt.seed時由種子與輪序導出, 直接呼叫者可自給): 給了須為函數且opt.oml不得含random(先於任何取值); 未給為null(同既有)
     let random = get(opt, 'random', null)
     if (random !== null) {
@@ -514,9 +534,8 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
     if (prep.engine === 'fast') {
         o.funRunStrategyCustom = prep.fast
     }
-    Object.assign(o, solveFwdOf(opt)) //thsTp、thsSl、thsCond、levelNumTradeBounds給了即原樣轉傳(含無效值: 由w-trade-solve檢測並拋錯, 錯誤原樣上拋)
+    Object.assign(o, solveFwdOf(opt)) //thsTp、thsSl、thsCond、levelNumTradeBounds給了即原樣轉傳(空陣列為未給; 含無效值: 由w-trade-solve檢測並拋錯, 錯誤原樣上拋)
     Object.assign(o, thOptsOf(opt)) //th*, 存檔門檻(見thOptsOf)
-    chkOml(opt) //oml不得含口徑鍵(攤平會覆寫轉傳之口徑而繞過口徑標記; createSolver已先檢查, 直接呼叫runRound者亦同)
     let oml = omlOf(opt)
     if (oml !== null) {
         o = { ...o, ...oml } //最佳化演算法設定(Np、Ng、NContiguous等, 原樣傳遞至w-optimization)
@@ -563,5 +582,5 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
 }
 
 
-export { COMPS_ALL, OML_BASIS_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, omlOf, thOptsOf, solveFwdOf, chkSeed, roundRandomOf, runRound }
+export { COMPS_ALL, OML_BASIS_KEYS, OML_OPT_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, omlOf, thOptsOf, solveFwdOf, chkSeed, roundRandomOf, runRound }
 export default runRound

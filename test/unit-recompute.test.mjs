@@ -5,6 +5,7 @@ import path from 'path'
 import crypto from 'crypto'
 import { spawn, spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
+import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import dataProvide from 'w-data-tdprovide/src/WDataTdprovide.mjs'
 import runStrategy from 'w-trade-backtest/src/runStrategy.mjs'
 import calcFitness from 'w-trade-solve/src/calcFitness.mjs'
@@ -450,6 +451,134 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.deepStrictEqual(snapshot(fd), snapA) //C10 來源夾逐位不變
         })
 
+        it('C6 already者寫出前核對來源檔仍為通過重放之同一份: 重放之後被改寫或移除者該檔記error而不寫出; 只改修改時刻者照常; 排除後續跑重做, 寫出者為重新驗證之內容', async function() {
+            let k = 0
+            let MSG = 'the source file was changed after it was replayed'
+            let raw = fs.readFileSync(path.resolve(fdOut, fns[1]))
+            for (let [label, act, isOk] of [
+                ['改寫', (fp) => fs.writeFileSync(fp, JSON.stringify(JSON.parse(raw)), 'utf8'), false], //同內容而位元組不同: 本身亦可通過重放
+                ['移除', (fp) => fs.rmSync(fp), false],
+                ['只改修改時刻', (fp) => fs.utimesSync(fp, 1, 1), true],
+            ]) {
+                k++
+                let fd = path.resolve(fdTmp, `lib-swap${k}`)
+                fs.cpSync(fdOut, fd, { recursive: true })
+                let o = { mode: 'write', fdIn: fd, fdOut: path.resolve(fdTmp, `out-swap${k}`), fdReport: path.resolve(fdTmp, `rep-swap${k}`), files: fns.slice(0, 3), takeLimit: 1 }
+                let fp = path.resolve(fd, fns[1])
+                let hits = 0
+                //該檔之結果送達時(worker已讀取並驗證, 主程序尚未複製)改動來源檔
+                let runSwap = (url, jobs, op) => parfor(url, jobs, {
+                    ...op,
+                    cb: (r, i, err) => {
+                        if (r && r.fn === fns[1]) {
+                            hits++
+                            act(fp)
+                        }
+                        op.cb(r, i, err)
+                    },
+                })
+                let r = await recomputeStrategies(cfgU, o, { parfor: runSwap })
+                assert.strictEqual(hits, 1, label)
+                let rows = fs.readFileSync(path.resolve(o.fdReport, 'journal_write.jsonl'), 'utf8').trim().split('\n').slice(1).map((l) => JSON.parse(l))
+                assert.ok(rows.every((e) => e.srcHash === sha(fs.readFileSync(path.resolve(fdOut, e.fn))) && !('out' in e)), label) //所記為派工前之內容, 其後才被改寫者續跑時即不同而重做
+                if (isOk) {
+                    assert.deepStrictEqual([r.counts, r.ok], [{ already: 3 }, true], label)
+                    assert.ok(fs.readFileSync(path.resolve(o.fdOut, fns[1])).equals(raw), label)
+                    continue
+                }
+                assert.deepStrictEqual([r.counts, r.ok, r.aborted, r.abortReason], [{ already: 1, error: 1 }, false, true, `${fns[1]}: error (${MSG})`], label)
+                assert.deepStrictEqual([rows[1].fn, rows[1].status, rows[1].detail, rows[1].outHash], [fns[1], 'error', MSG, undefined], label)
+                assert.deepStrictEqual(listJson(o.fdOut), [fns[0]], label)
+                if (label === '移除') {
+                    fs.writeFileSync(fp, raw)
+                }
+                let now = fs.readFileSync(fp)
+                let r2 = await recomputeStrategies(cfgU, o)
+                assert.deepStrictEqual([r2.counts, r2.nFromJournal, r2.ok], [{ already: 3 }, 1, true], label)
+                assert.ok(fs.readFileSync(path.resolve(o.fdOut, fns[1])).equals(now), label)
+            }
+        })
+
+        it('C6 already者之來源檔於寫出前讀不到(占用等): 以固定訊息throw並帶錯誤碼(不含路徑), 不寫出該檔; 排除後續跑照常', async function() {
+            let fd = path.resolve(fdTmp, 'lib-busy')
+            fs.cpSync(fdOut, fd, { recursive: true })
+            let o = { mode: 'write', fdIn: fd, fdOut: path.resolve(fdTmp, 'out-busy'), fdReport: path.resolve(fdTmp, 'rep-busy'), files: fns.slice(0, 2), takeLimit: 1 }
+            let fp = path.resolve(fd, fns[1])
+            //busyAt, 主程序第nth次讀取該檔起令其失敗(worker另有其fs): 第1次為派工前計算雜湊, 第2次為寫出前之核對
+            let busyAt = async (nth) => {
+                let n = 0
+                let rd = fs.readFileSync
+                fs.readFileSync = (p, ...x) => {
+                    if (typeof p === 'string' && path.resolve(p) === fp && ++n >= nth) {
+                        throw Object.assign(new Error(`EBUSY: native message ${fp}`), { code: 'EBUSY' })
+                    }
+                    return rd.call(fs, p, ...x)
+                }
+                try {
+                    await assert.rejects(recomputeStrategies(cfgU, o), (e) => e.message === 'can not read a strategy file of the work root' && e.code === 'EBUSY')
+                }
+                finally {
+                    fs.readFileSync = rd
+                }
+            }
+            await busyAt(1)
+            assert.deepStrictEqual([fs.existsSync(o.fdOut), listJson(o.fdReport)], [false, []]) //起跑前即拒: 不建輸出夾、不寫紀錄與報告
+            assert.strictEqual(fs.existsSync(path.resolve(o.fdReport, 'journal_write.jsonl')), false)
+            await busyAt(2)
+            assert.deepStrictEqual(listJson(o.fdOut), [fns[0]])
+            let r = await recomputeStrategies(cfgU, o)
+            assert.deepStrictEqual([r.counts, r.nFromJournal, r.ok], [{ already: 2 }, 1, true])
+        })
+
+        it('C6 core: already者於write模式附所讀位元組之雜湊, 其他模式與其他狀態不附', async function() {
+            let init = { fdIn: fdOut, fdOhlc: base.fds.ohlc, fdParam: base.fds.param, timeZone: base.timeZone, target: { uIni: 10000, unit: normalizeUnit(unitR) } }
+            let r = await createCore({ ...init, mode: 'write' })({ fn: fns[0] })
+            assert.deepStrictEqual([r.status, r.srcHash], ['already', sha(fs.readFileSync(path.resolve(fdOut, fns[0])))])
+            r = await createCore({ ...init, mode: 'dry' })({ fn: fns[0] })
+            assert.deepStrictEqual([r.status, 'srcHash' in r], ['already', false])
+            r = await createCore({ ...init, fdIn: fdLib, mode: 'write' })({ fn: fns[0] })
+            assert.deepStrictEqual([r.status, 'srcHash' in r], ['ok', false])
+        })
+
+        it('C6/C7 core: already者所回報之最大持倉名義與單位數取自檔內之摘要與settings(units為2), 與寫出時所回報者相同', async function() {
+            let fd = path.resolve(fdTmp, 'lib-already-units')
+            fs.mkdirSync(fd, { recursive: true })
+            let init = { fdOhlc: base.fds.ohlc, fdParam: base.fds.param, timeZone: base.timeZone, mode: 'write', target: { uIni: 10000, unit: normalizeUnit({ ...unitR, units: 2 }) } }
+            let r0 = await createCore({ ...init, fdIn: fdLib })({ fn: fns[0] })
+            assert.strictEqual(r0.status, 'ok')
+            fs.writeFileSync(path.resolve(fd, fns[0]), JSON.stringify(r0.out, null, 2), 'utf8')
+            let { numTradeAllMax, uTradeAllMax } = r0.out.summary
+            assert.ok(numTradeAllMax > 0 && uTradeAllMax > 0, '前提: 有持倉')
+            let r1 = await createCore({ ...init, fdIn: fd })({ fn: fns[0] })
+            assert.deepStrictEqual([r1.fn, r1.status, r1.uTradeAllMax1, r1.unitsMax1], [fns[0], 'already', uTradeAllMax, numTradeAllMax * 2])
+            assert.deepStrictEqual([r1.eqYr0, r1.eqYr1], [r0.eqYr1, r0.eqYr1])
+            assert.deepStrictEqual([r0.uTradeAllMax1, r0.unitsMax1], [r1.uTradeAllMax1, r1.unitsMax1])
+            //C13 already者之檔名與內容不一致亦須列出, 一致者不列
+            assert.strictEqual('nameMismatch' in r1, false)
+            fs.copyFileSync(path.resolve(fd, fns[0]), path.resolve(fd, `x_${fns[0]}`))
+            let r2 = await createCore({ ...init, fdIn: fd })({ fn: `x_${fns[0]}` })
+            assert.deepStrictEqual([r2.status, r2.nameMismatch], ['already', true])
+        })
+
+        it('C12 平行執行以null等值拒絕者亦為例外中止: 統計標crashed(錯誤物件記其訊息, 字串記其本身, null等記unknown)且不為完成, 拒絕之原因原樣上拋', async function() {
+            for (let [i, [v, crashed]] of [[null, 'unknown'], [undefined, 'unknown'], [0, 'unknown'], ['', 'unknown'], ['boom', 'boom'], [new Error('bang'), 'bang']].entries()) {
+                let fdReport = path.resolve(fdTmp, `rep-falsy-${i}`)
+                let got = ['resolve']
+                let runFalsy = async () => {
+                    throw v
+                }
+                try {
+                    await recomputeStrategies(cfgU, { mode: 'verify', files: fns.slice(0, 1), fdReport }, { parfor: runFalsy })
+                }
+                catch (err) {
+                    got = ['reject', err]
+                }
+                assert.deepStrictEqual(got, ['reject', v])
+                let rep = readJ(fdReport, 'report_verify.json')
+                assert.deepStrictEqual([rep.crashed, rep.complete, rep.ok], [crashed, false, false], String(v))
+            }
+        })
+
         it('C6/K4 檔內settings.unit之數字字串與同值之數字視為同一口徑(already, 逐位複製); 記錄欄asOf不同或缺asOf與source者不算already而重算並記目標之記錄欄', async function() {
             let fd = path.resolve(fdTmp, 'lib-already-str')
             fs.mkdirSync(fd, { recursive: true })
@@ -699,6 +828,184 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.deepStrictEqual([r3.complete, r3.nFailures, r3.namesSame, r3.ok], [true, 0, false, false]) //C6 全庫時檔名集合須相同
         })
 
+        //cfgData, 序列檔另置一份之設定(供改動K線檔與因子檔); rowsOf, journal各列; run3, 以同一續跑紀錄再執行, 回傳[重做, 執行, 略過, 是否成功]
+        let cfgData = (name) => {
+            let fdD = path.resolve(fdTmp, name)
+            fs.cpSync(base.fds.ohlc, path.join(fdD, 'ohlc'), { recursive: true })
+            fs.cpSync(base.fds.param, path.join(fdD, 'param'), { recursive: true })
+            return { ...cfgU, fds: { ...cfgU.fds, ohlc: path.join(fdD, 'ohlc'), param: path.join(fdD, 'param') } }
+        }
+        let rowsOf = (fdReport, mode) => fs.readFileSync(path.resolve(fdReport, `journal_${mode}.jsonl`), 'utf8').trim().split('\n').slice(1).map((l) => JSON.parse(l))
+        let run3 = async (cfg, o) => {
+            let r = await rc(cfg, o)
+            return [r.nRedo, r.nRun, r.nFromJournal, r.ok]
+        }
+
+        it('C6 續跑依所依據資料之內容雜湊: 策略檔改變而位元組數與修改時刻皆不變者、K線檔或該策略用到之因子檔改變者重做, 未用到者略過; 紀錄逐檔記下策略檔、K線檔與所用因子檔之雜湊', async function() {
+            for (let mode of ['verify', 'write']) {
+                let cfg = cfgData(`data-hash-${mode}`)
+                let fd = copyLib(path.resolve(fdTmp, `lib-hash-${mode}`))
+                let o = { mode, fdIn: fd, ...(mode === 'write' ? { fdOut: path.resolve(fdTmp, `out-hash-${mode}`) } : {}), fdReport: path.resolve(fdTmp, `rep-hash-${mode}`) }
+                let nAll = fns.length
+                assert.deepStrictEqual(await run3(cfg, o), [0, nAll, 0, true])
+                let keysOf = (fn) => [...new Set(readJ(fd, fn).conds.map((v) => v.key))]
+                let fpOhlc = path.resolve(cfg.fds.ohlc, `${cfg.keyOhlc}.json`)
+                let fpKey = (key) => path.resolve(cfg.fds.param, `${key}.json`)
+                for (let e of rowsOf(o.fdReport, mode)) {
+                    assert.strictEqual(e.srcHash, sha(fs.readFileSync(path.resolve(fd, e.fn))))
+                    assert.deepStrictEqual(e.dataHashes, Object.fromEntries([[cfg.keyOhlc, sha(fs.readFileSync(fpOhlc))], ...keysOf(e.fn).map((key) => [key, sha(fs.readFileSync(fpKey(key)))])]))
+                }
+                assert.deepStrictEqual(await run3(cfg, o), [0, 0, nAll, true], '對照: 皆未變者全部略過')
+
+                //策略檔: 只改摘要之timeTest(不在忠實重放之比對內)之末碼, 位元組數不變, 修改時刻改回
+                let fp = path.resolve(fd, fns[0])
+                let st = fs.statSync(fp)
+                let text = fs.readFileSync(fp, 'utf8')
+                let text2 = text.replace(/("timeTest":\s*"[^"]*?)(.)"/, (m, a, b) => `${a}${b === '1' ? '2' : '1'}"`)
+                assert.ok(text2 !== text && text2.length === text.length, '前提: 內容改變而長度不變')
+                fs.writeFileSync(fp, text2, 'utf8')
+                fs.utimesSync(fp, st.atime, new Date(st.mtimeMs))
+                fs.utimesSync(fp, st.mtimeMs / 1000, st.mtimeMs / 1000)
+                //修改時刻之解析度: 改回者與紀錄不同時不足以鑑別, 改以紀錄配合
+                let same = fs.statSync(fp).mtimeMs
+                let fpJ = path.resolve(o.fdReport, `journal_${mode}.jsonl`)
+                fs.writeFileSync(fpJ, fs.readFileSync(fpJ, 'utf8').split('\n').map((l) => {
+                    let e = l === '' ? null : JSON.parse(l)
+                    return e && e.fn === fns[0] ? JSON.stringify({ ...e, srcMtimeMs: same }) : l
+                }).join('\n'), 'utf8')
+                assert.deepStrictEqual(await run3(cfg, o), [1, 1, nAll - 1, true], '策略檔')
+
+                //因子檔: 檔尾加一空白(解析結果不變, 重放仍相符)
+                let key = keysOf(fns[0])[0]
+                let nUse = fns.filter((fn) => keysOf(fn).includes(key)).length
+                fs.appendFileSync(fpKey(key), ' ')
+                assert.deepStrictEqual(await run3(cfg, o), [nUse, nUse, nAll - nUse, true], '因子檔')
+                let unused = listJson(cfg.fds.param).map((f) => f.slice(0, -5)).find((k) => !fns.some((fn) => keysOf(fn).includes(k)))
+                assert.ok(unused, '前提: 有未被任何策略用到之因子')
+                fs.appendFileSync(fpKey(unused), ' ')
+                assert.deepStrictEqual(await run3(cfg, o), [0, 0, nAll, true], '未用到之因子檔')
+
+                //K線檔
+                fs.appendFileSync(fpOhlc, ' ')
+                assert.deepStrictEqual(await run3(cfg, o), [nAll, nAll, 0, true], 'K線檔')
+                assert.deepStrictEqual(await run3(cfg, o), [0, 0, nAll, true])
+
+                //先前版本之紀錄沒有雜湊: 重做一次
+                for (let k of ['srcHash', 'dataHashes']) {
+                    fs.writeFileSync(fpJ, fs.readFileSync(fpJ, 'utf8').split('\n').map((l, i) => {
+                        if (l === '' || i === 0) {
+                            return l
+                        }
+                        let e = JSON.parse(l)
+                        delete e[k]
+                        return JSON.stringify(e)
+                    }).join('\n'), 'utf8')
+                    assert.deepStrictEqual(await run3(cfg, o), [nAll, nAll, 0, true], k)
+                    assert.deepStrictEqual(await run3(cfg, o), [0, 0, nAll, true], k)
+                }
+            }
+        })
+
+        it('C6 續跑之資料雜湊: 因子檔由不同內容改成使重放不符者, 續跑即列mismatch而不沿用先前之ok; 同一資料檔於主程序只讀一次; 資料檔讀不到者於改動紀錄之前以固定訊息拒絕, 不存在者照列error', async function() {
+            let cfg = cfgData('data-hash2')
+            let o = { mode: 'verify', fdIn: fdLib, fdReport: path.resolve(fdTmp, 'rep-hash2') }
+            let fpOhlc = path.resolve(cfg.fds.ohlc, `${cfg.keyOhlc}.json`)
+            let count = async (fp, fn, code = null) => {
+                let n = 0
+                let real = fs.readFileSync
+                fs.readFileSync = function(p, ...rest) {
+                    if (typeof p === 'string' && path.resolve(p) === fp) {
+                        n++
+                        if (code !== null) {
+                            throw Object.assign(new Error(`${code}: native message ${fp}`), { code })
+                        }
+                    }
+                    return real.call(this, p, ...rest)
+                }
+                try {
+                    return { r: await fn(), n, err: null }
+                }
+                catch (err) {
+                    return { r: null, n, err }
+                }
+                finally {
+                    fs.readFileSync = real
+                }
+            }
+            let a = await count(fpOhlc, () => rc(cfg, o))
+            assert.deepStrictEqual([a.r.ok, a.n], [true, 1])
+            let rep0 = snapshot(o.fdReport)
+            let b = await count(fpOhlc, () => rc(cfg, o), 'EBUSY')
+            assert.deepStrictEqual([b.err && b.err.message, b.err && b.err.code], ['can not read a folder of the work root', 'EBUSY'])
+            assert.deepStrictEqual(snapshot(o.fdReport), rep0)
+            let arr = JSON.parse(fs.readFileSync(fpOhlc, 'utf8'))
+            fs.writeFileSync(fpOhlc, JSON.stringify(arr.map((v) => ({ ...v, Close: v.Close * 1.01, High: v.High * 1.01 }))), 'utf8')
+            let r = await rc(cfg, o)
+            assert.deepStrictEqual([r.nFromJournal, r.ok], [0, false])
+            assert.ok(r.counts.mismatch > 0)
+            fs.rmSync(fpOhlc)
+            let r2 = await rc(cfg, { ...o, resume: false })
+            assert.deepStrictEqual([r2.counts.error, r2.ok], [fns.length, false])
+            fs.copyFileSync(path.resolve(base.fds.ohlc, `${cfg.keyOhlc}.json`), fpOhlc)
+            assert.strictEqual((await rc(cfg, o)).ok, true)
+        })
+
+        it('C6 報告與紀錄之整檔寫入皆為原子寫入: 與來源策略檔為同一實體(硬連結)者不改到來源; 改名失敗者以固定訊息throw並帶錯誤碼, 前次之報告與紀錄不變', async function() {
+            let fd = copyLib(path.resolve(fdTmp, 'lib-atom'))
+            let s0 = snapshot(fd)
+            let fdReport = path.resolve(fdTmp, 'rep-atom')
+            let o = { mode: 'dry', fdIn: fd, fdReport }
+            let outs = ['report', 'failures', 'cross', 'nameMismatch', 'overUIni'].map((v) => `${v}_dry.json`)
+            let link = (f) => {
+                fs.rmSync(path.resolve(fdReport, f), { force: true })
+                fs.linkSync(path.resolve(fd, fns[0]), path.resolve(fdReport, f))
+            }
+            fs.mkdirSync(fdReport, { recursive: true })
+            for (let f of [...outs, 'journal_dry.jsonl']) { //首次執行之紀錄首行與五個報告
+                link(f)
+            }
+            assert.strictEqual((await rc(cfgU, { ...o, resume: false })).ok, true)
+            assert.deepStrictEqual(snapshot(fd), s0)
+            assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.resolve(fdReport, 'report_dry.json'), 'utf8')).nSelected, fns.length)
+
+            //丟棄末行半截後之回寫
+            let fpJ = path.resolve(fdReport, 'journal_dry.jsonl')
+            let good = fs.readFileSync(fpJ, 'utf8')
+            let fpHalf = path.resolve(fdTmp, 'half.jsonl')
+            fs.writeFileSync(fpHalf, `${good}{"fn":"`, 'utf8')
+            fs.rmSync(fpJ)
+            fs.linkSync(fpHalf, fpJ)
+            let r = await rc(cfgU, o)
+            assert.deepStrictEqual([r.journalTruncated, r.nRun, r.ok], [1, 0, true])
+            assert.strictEqual(fs.readFileSync(fpJ, 'utf8'), good)
+            assert.strictEqual(fs.readFileSync(fpHalf, 'utf8'), `${good}{"fn":"`, '另一名稱所指之實體不變')
+
+            //改名失敗
+            for (let f of [...outs, 'journal_dry.jsonl']) {
+                let before = snapshot(fdReport)
+                let ren = fs.renameSync
+                fs.renameSync = (a, b, ...x) => {
+                    if (path.resolve(String(b)) === path.resolve(fdReport, f)) {
+                        throw Object.assign(new Error('ENOSPC: native message'), { code: 'ENOSPC' })
+                    }
+                    return ren.call(fs, a, b, ...x)
+                }
+                let err = null
+                try {
+                    await rc(cfgU, { ...o, resume: f !== 'journal_dry.jsonl' })
+                }
+                catch (e) {
+                    err = e
+                }
+                finally {
+                    fs.renameSync = ren
+                }
+                assert.deepStrictEqual([err && err.message, err && err.code], ['invalid opt.fdReport: must allow writing files', 'ENOSPC'], f)
+                assert.strictEqual(snapshot(fdReport)[f], before[f], f) //未留寫一半之檔
+                assert.deepStrictEqual(Object.keys(snapshot(fdReport)), Object.keys(before), f) //不留暫存檔
+            }
+        })
+
     })
 
     it('C9 目標uIni小於最大持倉名義(單一策略不設門檻): write照常完成全部檔, 只統計超過uIni之隻數與最大者並列清單', async function() {
@@ -863,6 +1170,49 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.strictEqual(fs.existsSync(path.resolve(fdReport, 'recompute.lock')), false)
         })
 
+        it('建立fdOut之後再核一次: 檢查之後上層才成為目錄連結, 使fdOut即為fdIn者(fdOut本身不是連結而建夾成功)即拒, 未寫入任何檔, 原策略庫逐位不變', async function() {
+            let up = path.resolve(fdTmp, 'out-safe-up')
+            let fdOut = path.resolve(up, path.basename(fdS))
+            let fdReport = path.resolve(fdTmp, 'rep-safe-up')
+            let before = snapshot(fdS)
+            let made = false
+            try {
+                await assert.rejects(recomputeStrategies(cfgU, { mode: 'write', fdIn: fdS, fdOut, fdReport, takeLimit: 2, limit: 1 }, {
+                    hooks: {
+                        beforeEnsureFdOut: () => {
+                            fs.symlinkSync(path.dirname(fdS), up, process.platform === 'win32' ? 'junction' : 'dir')
+                            links.push(up)
+                            made = true
+                        },
+                    },
+                }), /同一夾/)
+            }
+            finally {
+                if (made) {
+                    removeLink(up)
+                    links = links.filter((l) => l !== up)
+                }
+            }
+            assert.ok(made, '前提: 鉤子已把fdOut之上層建成連結')
+            assert.deepStrictEqual(snapshot(fdS), before) //C10
+            assert.deepStrictEqual(fs.readdirSync(fdReport).filter((f) => !/^recompute\.lock/.test(f)), []) //續跑紀錄亦未寫入
+        })
+
+        it('來源夾之狀態讀不到者拒絕執行(其別名之輸出夾會判不出為同一夾), 來源夾不變、不建立任何夾', async function() {
+            let fdOut = path.resolve(fdTmp, 'out-safe-stat')
+            let fdReport = path.resolve(fdTmp, 'rep-safe-stat')
+            let before = snapshot(fdS)
+            let stat = (p) => {
+                if (p === fdS) {
+                    throw Object.assign(new Error('simulated'), { code: 'EBUSY' })
+                }
+                return fs.statSync(p, { bigint: true })
+            }
+            await assert.rejects(recomputeStrategies(cfgU, { mode: 'write', fdIn: fdS, fdOut, fdReport, takeLimit: 2 }, { pathDeps: { stat } }), (e) => e.message === 'can not read a folder of the work root' && e.code === 'EBUSY')
+            assert.deepStrictEqual(snapshot(fdS), before)
+            assert.deepStrictEqual([fs.existsSync(fdOut), fs.existsSync(fdReport)], [false, false])
+        })
+
         it('實體路徑取不到(realpath拋錯)即拒絕執行並說明, 不建立任何夾', async function() {
             let depsE = {
                 realpath: () => {
@@ -918,9 +1268,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
 
         it('只用正規路徑(停用目錄本體之比對): 目錄連結之別名與其下尚不存在之子夾仍判得出', function() {
             let deps = {
-                stat: () => {
-                    throw new Error('disabled')
-                },
+                stat: () => ({ dev: 1n, ino: 0n }), //檔案識別為0: 不以識別比對
             }
             assert.strictEqual(idOf(link, deps), null, '前提: 目錄本體之比對已停用')
             assert.strictEqual(relationOf(link, fdA, deps), 'same')
@@ -941,6 +1289,110 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             assert.strictEqual(idOf(fdA, deps), null)
             assert.strictEqual(relationOf(fdA, fdB, deps), null)
             assert.strictEqual(relationOf(link, fdA, deps), 'same') //正規路徑仍判得出別名
+        })
+
+        it('兩夾任一之狀態讀不到者throw固定訊息並帶錯誤碼, 不當成沒有識別而判為無關(別名路徑實為同一夾時會放行寫出); 不存在與含NUL字元者照舊不以識別比對', function() {
+            let msg = 'can not read a folder of the work root'
+            //鑑別前提: 正規路徑解析不出連結時, 只有識別能判出同一夾
+            let realpath = (p) => p
+            assert.strictEqual(relationOf(link, fdA, { realpath }), 'same')
+            assert.strictEqual(relationOf(path.resolve(link, 'sub'), fdA, { realpath }), 'aInB')
+            let statOf = (fp, code) => (p) => {
+                if (p === fp) {
+                    throw Object.assign(new Error(`${code}: simulated ${p}`), { code })
+                }
+                return fs.statSync(p, { bigint: true })
+            }
+            let isErr = (code) => (e) => e.message === msg && e.code === code && !String(e.stack).includes('simulated')
+            for (let code of ['EPERM', 'EACCES', 'EBUSY', 'EMFILE']) {
+                for (let fp of [link, fdA]) {
+                    let deps = { realpath, stat: statOf(fp, code) }
+                    assert.throws(() => idOf(fp, deps), isErr(code), code)
+                    assert.throws(() => relationOf(link, fdA, deps), isErr(code), code)
+                    assert.throws(() => relationOf(fdA, link, deps), isErr(code), code)
+                }
+            }
+            for (let code of ['ENOENT', 'ENOTDIR']) {
+                assert.strictEqual(idOf(fdA, { stat: statOf(fdA, code) }), null, code)
+            }
+            assert.strictEqual(idOf(path.resolve(fdA, 'none')), null)
+            assert.strictEqual(idOf(`${fdA}${path.sep}x${String.fromCharCode(0)}y`), null)
+            assert.strictEqual(relationOf(`${fdA}${path.sep}x${String.fromCharCode(0)}y`, fdA), 'aInB')
+        })
+
+        it('上層資料夾讀不到(占用、開檔數過多)者throw; 不允許讀取其屬性(EPERM、EACCES)者略過該層之識別, 其下之夾照常可重算', function() {
+            let sub = path.resolve(link, 'sub') //尚不存在: 其與fdA之關係只能由上層(連結)之識別判出
+            let realpath = (p) => p
+            let depsOf = (fp, code) => ({
+                realpath,
+                stat: (p) => {
+                    if (p === fp) {
+                        throw Object.assign(new Error('simulated'), { code })
+                    }
+                    return fs.statSync(p, { bigint: true })
+                },
+            })
+            for (let code of ['EBUSY', 'EMFILE']) {
+                assert.throws(() => relationOf(sub, fdA, depsOf(link, code)), (e) => e.message === 'can not read a folder of the work root' && e.code === code, code)
+                assert.throws(() => relationOf(fdA, fdB, depsOf(fdTmp, code)), (e) => e.code === code, code)
+            }
+            for (let code of ['EPERM', 'EACCES', 'ENOENT']) {
+                assert.strictEqual(relationOf(fdA, fdB, depsOf(fdTmp, code)), null, code)
+                assert.strictEqual(relationOf(path.resolve(fdA, 'sub'), fdA, depsOf(fdTmp, code)), 'aInB', code)
+            }
+        })
+
+        it('兩正規路徑之根不同(磁碟路徑與指向同一處之網路分享路徑; 注入模擬): 上層不允許讀取其屬性者亦throw, 不當成無關; 讀得到者以識別判出; 根相同者照舊略過', async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //只有一個根
+            }
+            //別名以本機之目錄連結模擬: 正規路徑注入為網路分享之寫法, 識別由實際路徑取得(不觸及任何網路位址)
+            let share = '\\\\srv\\share'
+            let shareOf = (base) => (p) => (p.toLowerCase().startsWith(link.toLowerCase()) ? base + p.slice(link.length) : p)
+            let statOf = (fp, code) => (p) => {
+                if (p === fp) {
+                    throw Object.assign(new Error(`${code}: simulated ${p}`), { code })
+                }
+                return fs.statSync(p, { bigint: true })
+            }
+            let isErr = (code) => (e) => e.message === 'can not read a folder of the work root' && e.code === code && !String(e.stack).includes('simulated')
+            let sub = path.resolve(link, 'sub')
+            for (let base of [share, `${share}\\d`]) { //別名本身為分享根, 與為分享內之夾
+                let realpath = shareOf(base)
+                assert.deepStrictEqual([relationOf(sub, fdA, { realpath }), relationOf(fdA, sub, { realpath }), relationOf(link, fdA, { realpath }), relationOf(link, fdB, { realpath })], ['aInB', 'bInA', 'same', null], '前提: 只有識別能判出')
+                for (let code of ['EPERM', 'EACCES', 'EBUSY']) {
+                    let deps = { realpath, stat: statOf(link, code) }
+                    assert.throws(() => relationOf(sub, fdA, deps), isErr(code), `${base} ${code}`)
+                    assert.throws(() => relationOf(fdA, sub, deps), isErr(code), `${base} ${code}`)
+                    assert.throws(() => relationOf(path.resolve(fdA, 'sub'), link, { realpath, stat: statOf(fdA, code) }), isErr(code), `${base} ${code}`) //讀不到者在磁碟路徑之一側
+                }
+                assert.strictEqual(relationOf(sub, fdA, { realpath, stat: statOf(link, 'ENOENT') }), null, '不存在者照舊略過')
+                //兩者之正規路徑皆在同一分享內(其一為分享根而無結尾分隔者亦同根): 上層不允許讀取其屬性者照舊略過, 由正規路徑判定
+                let both = (p) => realpath(p).toLowerCase().replace(fdTmp.toLowerCase(), share)
+                assert.strictEqual(relationOf(link, fdB, { realpath: both, stat: statOf(fdTmp, 'EPERM') }), base === share ? 'bInA' : null)
+            }
+            //整個重算: 輸出夾為來源夾內之別名而判不出時拒絕, 不建夾、不寫檔; 讀得到者以上下層拒絕
+            let fdL = copyLib(path.resolve(fdTmp, 'lib-share'))
+            let linkL = path.resolve(fdTmp, 'lib-share-link')
+            fs.symlinkSync(fdL, linkL, 'junction')
+            links.push(linkL)
+            try {
+                let o = { mode: 'write', fdIn: fdL, fdOut: path.resolve(linkL, 'sub'), fdReport: path.resolve(fdTmp, 'rep-share'), limit: 1 }
+                let realpath = (p) => (p.startsWith(linkL) ? share + p.slice(linkL.length) : p)
+                let before = snapshot(fdL)
+                for (let [stat, chk] of [
+                    [statOf(linkL, 'EPERM'), isErr('EPERM')],
+                    [statOf('none', ''), (e) => e.message === 'opt.fdOut與fdIn為上下層, 不可寫出(不提供原地寫回)'],
+                ]) {
+                    await assert.rejects(recomputeStrategies(cfgU, { takeLimit: 1, ...o }, { pathDeps: { realpath, stat } }), chk)
+                    assert.deepStrictEqual(snapshot(fdL), before, '來源夾不變(未建夾、未寫檔)')
+                    assert.strictEqual(fs.existsSync(o.fdReport), false)
+                }
+            }
+            finally {
+                removeLink(linkL)
+                links = links.filter((l) => l !== linkL)
+            }
         })
 
         it('實體路徑取不到即throw(不退回字串比較)', function() {
@@ -1370,11 +1822,16 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         let fpBlock = path.resolve(fdOutC, fns[1])
         fs.mkdirSync(fpBlock)
         fs.writeFileSync(path.resolve(fpBlock, 'keep.txt'), 'x', 'utf8')
+        let fpRef = path.resolve(fdTmp, 'crash-ref.txt')
+        fs.writeFileSync(fpRef, 'a', 'utf8')
+        let { error } = fsRenameFileSafe(fpRef, fpBlock, { overwrite: true, retries: 5 })
+        assert.ok(error, '前提: 目標為資料夾者被拒')
+        let codeRef = error.code || 'unknown' //所裝wsemi對同一情形所帶之錯誤碼(回說明字串之版本無)
         await assert.rejects(rc(cfgU, { mode: 'write', fdOut: fdOutC, fdReport }))
         let rep = JSON.parse(fs.readFileSync(path.resolve(fdReport, 'report_write.json'), 'utf8'))
         assert.ok(typeof rep.crashed === 'string' && rep.crashed.length > 0, 'C12 標crashed')
         //TS-45 改名失敗(目標為資料夾)以固定訊息拋出: 只帶錯誤碼, 不含路徑與原生訊息(修前拋原生EPERM訊息, 含fdOut之路徑)
-        assert.ok(rep.crashed.includes('invalid opt.fdOut: must allow writing strategy files (unknown)'), `C12 crashed=${rep.crashed}`)
+        assert.ok(rep.crashed.includes(`invalid opt.fdOut: must allow writing strategy files (${codeRef})`), `C12 crashed=${rep.crashed}`)
         assert.ok(!rep.crashed.includes(fdOutC) && !/EPERM|operation not permitted/i.test(rep.crashed), 'C12 訊息不含路徑與原生訊息')
         assert.deepStrictEqual([rep.complete, rep.ok], [false, false])
         assert.strictEqual(fs.existsSync(path.resolve(fdReport, 'recompute.lock')), false) //C11 例外亦釋放
@@ -1386,6 +1843,34 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         assert.deepStrictEqual([r2.ok, r2.namesSame, r2.crashed], [true, true, null])
         assert.deepStrictEqual(fs.readdirSync(fdOutC).sort(), fns) //C10 殘留暫存檔已清除
         assert.deepStrictEqual(snapshot(fdLib), before) //C10 續跑後原庫亦不變
+    })
+
+    it('C10 殘留暫存檔於列出之後、刪除之前已被他程式移除者視同已清除: 照常寫出而不中斷, 原庫不變', async function() {
+        let before = snapshot(fdLib)
+        let fdOutG = path.resolve(fdTmp, 'out-gone')
+        fs.mkdirSync(fdOutG)
+        let fpGone = path.resolve(fdOutG, 'zz_gone.json.tmp-recompute')
+        fs.writeFileSync(fpGone, 'x', 'utf8')
+        let rmRaw = fs.rmSync
+        let nHit = 0
+        fs.rmSync = (p, ...args) => {
+            if (path.resolve(String(p)) === fpGone && fs.existsSync(fpGone)) {
+                fs.unlinkSync(fpGone) //他程式搶先移除
+                nHit += 1
+            }
+            return rmRaw(p, ...args)
+        }
+        let r = null
+        try {
+            r = await rc(cfgU, { mode: 'write', fdOut: fdOutG, fdReport: path.resolve(fdTmp, 'rep-gone'), limit: 1 })
+        }
+        finally {
+            fs.rmSync = rmRaw
+        }
+        assert.strictEqual(nHit, 1, '前提: 刪除之前該檔已不存在')
+        assert.deepStrictEqual([r.ok, r.crashed], [true, null])
+        assert.deepStrictEqual(fs.readdirSync(fdOutG), [fns[0]])
+        assert.deepStrictEqual(snapshot(fdLib), before) //C10
     })
 
     it('C12b TS-45 暫存檔改名為輸出檔失敗之錯誤碼與重試次數: EPERM(Windows上重試5次共6次嘗試, 他平台1次)與EXDEV(不重試, 1次)皆以固定訊息帶其錯誤碼, 不含路徑與原生訊息', async function() {

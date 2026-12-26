@@ -10,6 +10,7 @@ import { buildFdTmp, cfgOf, genArrPrice, genArrIndex, genTimes } from './tools/s
 //規格來源: src/data/buildOhlc.mjs
 //  外部數據: cfg.source.price/index為陣列或async函數, 須含time(秒時間字串)與Open/High/Low/Close
 //  僅保留time>=timeBegin; 預設剔除尚未收棒之最末根; index截齊至price最末時間
+//  留用之各根(價格與溢價指數)之時間標籤落在cfg.timeZone之空窗者於寫檔前throw; 重複之小時照收
 //  寫出`${keyOhlc}.json`(與useIndex時之`${keyIndex}.json`), meta/ohlc.json記錄timeFirst/timeLast/nPrice/nIndex, changed為與前次相比是否有變
 
 
@@ -213,6 +214,35 @@ describe('buildOhlc', function() {
         }
         let ott = makeOtt('UTC')
         assert.deepStrictEqual(edgesOf(ott, [{ time: '2023-01-01T00:00:00' }, { time: '2023-01-10T00:00:00' }], [{ time: '2023-01-03T00:00:00' }, { time: '2023-01-06T00:00:00' }], 86400), { headBars: 2, tailBars: 4 })
+    })
+
+    //spec(規則帳本TS-39): 不存在之牆鐘標籤無從對應時刻, 照收會與其後一根成為同一時刻
+    it('價格或溢價指數之時間標籤落在cfg.timeZone之空窗者於寫檔之前以固定訊息拒絕(不含輸入值); 重複之小時照收; 無日光節約之時區不受影響', async function() {
+        let mk = (name, hours, day, hoursI = null, timeZone = 'America/New_York') => {
+            let arrOf = (hs) => hs.map((h) => ({ time: `${day}T${h}:00`, Open: 100, High: 101, Low: 99, Close: 100 }))
+            return normalizeCfg({
+                root: path.resolve(fdTmp, name),
+                name: 'TST',
+                symbol: 'TSTUSDT',
+                interval: '1hr',
+                timeZone,
+                dayStart: day,
+                source: { price: arrOf(hours), index: hoursI === null ? undefined : arrOf(hoursI) },
+                useIndex: hoursI !== null,
+            })
+        }
+        let ok = ['00:00', '01:00', '03:00', '04:00'] //2024-03-10於紐約: 01:59:59之次秒為03:00:00
+        let bad = ['00:00', '01:00', '02:00', '04:00']
+        let a = mk('dst-p', bad, '2024-03-10')
+        await assert.rejects(buildOhlc(a), (e) => e.message === 'invalid price series: must not have bar times in a skipped hour of cfg.timeZone')
+        assert.strictEqual(fs.existsSync(a.fds.ohlc), false)
+        assert.strictEqual(fs.existsSync(path.resolve(a.fds.meta, 'ohlc.json')), false)
+        let b = mk('dst-i', ok, '2024-03-10', bad)
+        await assert.rejects(buildOhlc(b), (e) => e.message === 'invalid index series: must not have bar times in a skipped hour of cfg.timeZone')
+        assert.strictEqual(fs.existsSync(b.fds.ohlc), false)
+        assert.strictEqual((await buildOhlc(mk('dst-ok', ok, '2024-03-10', ok))).nPrice, 4)
+        assert.strictEqual((await buildOhlc(mk('dst-tp', ['00:00', '01:00', '02:00', '03:00'], '2024-03-10', null, 'Asia/Taipei'))).nPrice, 4)
+        assert.strictEqual((await buildOhlc(mk('dst-rep', ['00:00', '01:00', '02:00', '03:00'], '2024-11-03'))).nPrice, 4) //重複之小時照現行(同一標籤取較早之時刻)
     })
 
     it('gapsOf(單元): 相鄰時差大於每根秒數者為洞, 記洞內第1根缺漏之開盤時刻與缺根數; 尾端不列', function() {

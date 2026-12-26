@@ -3,7 +3,7 @@
 //  cases之各項:
 //    { kind: 'bar', tz, time, sec, now }    收棒判定isBarComplete(現在固定為now之epoch毫秒; 以包裝之時間函數注入)
 //    { kind: 'gap', tz, times, sec }        期間內之洞gapsOf(洞之首根標籤)
-//    { kind: 'cut', tz, interval, timeEnd } 普測之出場裁切點sweepCfgOf(...).exitCut(cfg經normalizeCfg, 外部數據; 先觸快取檔以本檔代之, sweepCfgOf只檢其存在)
+//    { kind: 'cut', tz, interval, timeEnd, fpCache } 普測之出場裁切點sweepCfgOf(...).exitCut(cfg經normalizeCfg, 外部數據; fpCache為呼叫端備妥之有效先觸快取檔)
 //    { kind: 'grid', tz, times, sec }       時刻格線核對checkBarGrid(回傳格線起點或錯誤訊息)
 //    { kind: 'wk', tz, time }               牆鐘標籤之種類wallClockKindOf('unique'、'skipped'、'repeated'、'invalid')
 //    { kind: 'norm', tz, interval, cfg }    normalizeCfg(外部數據; cfg為覆寫之鍵, 如train、timeBegin)通過回'ok', 拋錯回{error}
@@ -50,7 +50,7 @@ let results = cases.map((c) => {
                 source: { price: [{ time: '2020-01-01T00:00:00', Open: 1, High: 1, Low: 1, Close: 1 }] },
                 train: { timeStart: '2020-01-01T00:00:00', timeEnd: c.timeEnd },
             })
-            return sweepCfgOf(cfg, { fpCache: fpSelf }).exitCut
+            return sweepCfgOf(cfg, { fpCache: c.fpCache }).exitCut
         }
         if (c.kind === 'norm') {
             normalizeCfg({

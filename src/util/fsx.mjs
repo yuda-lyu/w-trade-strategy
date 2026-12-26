@@ -4,13 +4,63 @@ import get from 'lodash-es/get.js'
 import isarr from 'wsemi/src/isarr.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
+import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
 import fsGetFilesInFolder from 'wsemi/src/fsGetFilesInFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import fsDeleteFolder from 'wsemi/src/fsDeleteFolder.mjs'
+import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
 import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import { chkPathStr } from './chkPath.mjs'
+import codeOf from './errCode.mjs'
+
+
+/**
+ * 讀不到工作根之資料夾或檔案狀態(權限、占用、開檔數過多等)時之固定訊息(不含路徑；系統錯誤碼另設於err.code)
+ *
+ * @type {String}
+ */
+let MSG_READ_FOLDER = 'can not read a folder of the work root'
+
+
+/**
+ * 執行同步之讀取函數並分辨「不存在」與「讀不到」: 錯誤碼屬不存在者回傳def，其餘(權限、占用、開檔數過多等)以固定訊息throw，不當成沒有資料
+ *
+ * 錯誤之系統錯誤碼設於err.code，訊息不含路徑與原生訊息；凡讀不到而當成沒有即會放行、覆寫或重建既有資料之站點皆經此函數
+ *
+ * @function
+ * @param {Function} fun 輸入同步之讀取函數
+ * @param {*} def 輸入不存在時之回傳值
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {String} [opt.msg='can not read a folder of the work root'] 輸入讀不到時之固定訊息(程式常數，不含路徑)
+ * @param {Array} [opt.codes=['ENOENT','ENOTDIR']] 輸入視為不存在之錯誤碼陣列
+ * @returns {*} 回傳fun之回傳值或def
+ * @example
+ *
+ * let errOf = (code) => Object.assign(new Error('native message'), { code })
+ * console.log(readIfExists(() => 5, 0), readIfExists(() => { throw errOf('ENOENT') }, 0))
+ * // => 5 0
+ * try {
+ *     readIfExists(() => { throw errOf('EBUSY') }, 0)
+ * }
+ * catch (err) {
+ *     console.log(err.message, err.code)
+ * }
+ * // => can not read a folder of the work root EBUSY
+ *
+ */
+let readIfExists = (fun, def, opt = {}) => {
+    try {
+        return fun()
+    }
+    catch (err) {
+        if (get(opt, 'codes', ['ENOENT', 'ENOTDIR']).includes(codeOf(err))) {
+            return def
+        }
+        return chkFsResult({ error: err || 'unknown' }, get(opt, 'msg', MSG_READ_FOLDER)) //恆拋錯(所擲之值為null等者亦同, 不當成成功)
+    }
+}
 
 
 /**
@@ -37,7 +87,9 @@ let ensureFolder = (fd, name = 'folder') => {
 
 
 /**
- * 讀取json檔，不存在或解析失敗時回傳def
+ * 讀取json檔，不存在、讀不到或解析失敗時回傳def
+ *
+ * 只供讀不到時不致覆寫或重建既有資料之站點(例如只供顯示、或其後即拋錯者)；讀不到即會覆寫或重建者改用readJsonState
  *
  * @function
  * @param {String} fp 輸入檔案路徑字串
@@ -54,6 +106,32 @@ let readJsonOr = (fp, def = null) => {
     }
     let r = fsReadJson(fp) //回傳{success}或{error}
     return get(r, 'success', def)
+}
+
+
+/**
+ * 讀取json檔並分辨「不存在」、「內容無法解析」與「讀不到」: 讀不到者(權限、占用、開檔數過多、該路徑為資料夾等)以固定訊息throw(系統錯誤碼於err.code，不含路徑)
+ *
+ * @function
+ * @param {String} fp 輸入檔案路徑字串
+ * @param {String} msg 輸入讀不到時之固定訊息(程式常數，不含路徑)
+ * @returns {Object} 回傳{state,data}，state為'none'(不存在)、'bad'(內容無法解析)或'ok'，data於'ok'時為解析結果、其餘為null
+ * @example
+ * need test in nodejs.
+ *
+ * let { state, data } = readJsonState('./data/meta/params.json', 'can not read meta/params.json')
+ */
+let readJsonState = (fp, msg) => {
+    return readIfExists(() => {
+        let r = fsReadJson(fp)
+        if (!r.error) {
+            return { state: 'ok', data: r.success }
+        }
+        if (r.error instanceof SyntaxError) { //讀得到而內容不是合法之JSON
+            return { state: 'bad', data: null }
+        }
+        throw r.error
+    }, { state: 'none', data: null }, { msg })
 }
 
 
@@ -87,6 +165,29 @@ let writeJson = (fp, obj, opt = {}) => {
         }
     }
     chkFsResult(fsWriteTextAtomic(fp, c), `invalid ${name}: must allow writing files`)
+}
+
+
+/**
+ * 刪除檔案並確認已不存在(原本即不存在者視為已刪除)
+ *
+ * 刪除失敗(權限、占用重試後仍失敗、該路徑為資料夾等)、刪除後讀不到其狀態或仍在者即throw `invalid <name>: must allow writing files`；系統錯誤時其錯誤碼於err.code，刪除前之預檢拒收無code；訊息不含路徑
+ *
+ * @function
+ * @param {String} fp 輸入檔案路徑字串
+ * @param {String} [name='file'] 輸入訊息所用之名稱字串(程式常數，不含路徑)
+ * @returns {undefined} 無回傳
+ * @example
+ * need test in nodejs.
+ *
+ * removeFile('./data/meta/cache.json', 'cfg.fds.meta')
+ */
+let removeFile = (fp, name = 'file') => {
+    let msg = `invalid ${name}: must allow writing files`
+    chkFsResult(fsDeleteFileSafe(fp), msg)
+    if (chkFsResult(fsGetEntryKind(fp), msg) !== 'none') { //確認已不存在: 刪除函數讀不到狀態時可能當成不存在而未刪
+        throw new Error(msg)
+    }
 }
 
 
@@ -191,9 +292,32 @@ let countJson = (fd) => {
 
 
 /**
+ * 計算資料夾內第1層json檔數，讀不到者(權限、占用、開檔數過多等)以固定訊息`can not read a folder of the work root`throw(系統錯誤碼於err.code；列舉函數之失敗未帶錯誤碼者無code)，不當成0
+ *
+ * 只有不存在者為0；countJson則以狀態讀不到者為0、列舉失敗者拋該錯誤，只供檔數僅作顯示之站點(各階段之現況)；檔數會影響停止條件或新增數者(求解器)用本函數
+ *
+ * @function
+ * @param {String} fd 輸入資料夾路徑字串
+ * @returns {Number} 回傳檔數，資料夾不存在時為0
+ * @example
+ * need test in nodejs.
+ *
+ * let n = countJsonOrThrow('./data/strategies')
+ */
+let countJsonOrThrow = (fd) => {
+    return readIfExists(() => {
+        fs.readdirSync(fd) //先直接列舉: 不存在與讀不到由其錯誤碼分辨(其後之列舉函數不分辨二者)
+        return jsonNamesIn(fd).length
+    }, 0)
+}
+
+
+/**
  * 清空資料夾內全部檔案與子資料夾(不存在則建立)
  *
  * 只刪除實體資料夾(不跟進目錄連結)；該路徑為檔案、目錄連結等非實體資料夾或刪除失敗即throw `invalid <name>: must allow cleaning the folder`，清除後無法建立即throw `invalid <name>: must allow creating the folder`；系統錯誤時其錯誤碼於err.code，刪除前之預檢拒收(該路徑為檔案、目錄連結等非實體資料夾)無code；訊息不含路徑
+ * 刪除函數回報成功後另取一次該路徑之狀態，確認已不存在才建立(刪除函數可能於讀不到該資料夾之狀態時當成不存在而未刪即回報成功)：讀不到狀態者(權限、占用等)與仍在者皆以同一清空失敗之訊息throw，前者帶系統錯誤碼，後者無系統錯誤可帶而無code
+ * 上述確認未過時舊檔之狀況有二：刪除函數因讀不到狀態而未刪者，舊檔不變；已刪除而只是確認時讀不到者，該資料夾已不存在；二者皆於排除後重跑即可(後者由重跑重新建立)
  *
  * @function
  * @param {String} fd 輸入資料夾路徑字串
@@ -205,7 +329,11 @@ let countJson = (fd) => {
  * cleanFolder('./data/strategiesP1', 'cfg.fds.strategiesP1')
  */
 let cleanFolder = (fd, name = 'folder') => {
-    chkFsResult(fsDeleteFolder(fd), `invalid ${name}: must allow cleaning the folder`) //不存在者視為已清; 非實體資料夾回錯、不刪
+    let msg = `invalid ${name}: must allow cleaning the folder`
+    chkFsResult(fsDeleteFolder(fd), msg) //不存在者視為已清; 非實體資料夾回錯、不刪
+    if (chkFsResult(fsGetEntryKind(fd), msg) !== 'none') { //確認已不存在: 刪除函數讀不到狀態時可能當成不存在而未刪, 不可據以沿用舊檔
+        throw new Error(msg)
+    }
     return ensureFolder(fd, name)
 }
 
@@ -224,4 +352,4 @@ let cleanFolder = (fd, name = 'folder') => {
 let nowIso = () => new Date().toISOString()
 
 
-export { ensureFolder, readJsonOr, writeJson, listJsonKeys, removeEmptyArrayJsons, countJson, cleanFolder, nowIso }
+export { MSG_READ_FOLDER, readIfExists, ensureFolder, readJsonOr, readJsonState, writeJson, removeFile, listJsonKeys, removeEmptyArrayJsons, countJson, countJsonOrThrow, cleanFolder, nowIso }

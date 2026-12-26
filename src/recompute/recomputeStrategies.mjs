@@ -1,6 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import crypto from 'crypto'
 import { fileURLToPath } from 'url'
 import get from 'lodash-es/get.js'
 import isEqual from 'lodash-es/isEqual.js'
@@ -10,13 +9,15 @@ import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
+import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import parfor from '../util/parfor.mjs'
 import codeOf from '../util/errCode.mjs'
 import pathOptOf from '../util/chkPath.mjs'
+import sha256Of from '../util/sha256.mjs'
 import { normalizeUnit, barTimeOf } from '../cfg.mjs'
-import { ensureFolder } from '../util/fsx.mjs'
+import { ensureFolder, readIfExists, writeJson } from '../util/fsx.mjs'
 import relationOf from './pathRelation.mjs'
 import { acquireRecomputeLock, releaseRecomputeLock } from './recomputeLock.mjs'
 
@@ -69,9 +70,6 @@ let quantilesOf = (vs) => {
 //r2p, 比例轉百分比數值(取至1e-6%以免浮點雜訊)
 let r2p = (v) => Math.round(v * 1e8) / 1e6
 
-//sha256Of, 文字或位元組之雜湊
-let sha256Of = (data) => crypto.createHash('sha256').update(data).digest('hex')
-
 //renameRetry, 以wsemi之fsRenameFileSafe改名覆蓋(Windows上目標被他行程短暫開啟時重試至多5次, 第n次重試前等50*n毫秒; 目標為資料夾或連結者立即拒絕, 不重試)
 //  失敗以固定訊息拋出(只帶錯誤碼, 不帶路徑與原生訊息; 原本拋原生錯誤, 重試間隔為100*n毫秒, 目標為資料夾時亦重試至用盡)
 let renameRetry = (from, to) => {
@@ -104,17 +102,52 @@ let pkgVersionOf = (name) => {
 }
 
 
+//readOrMissing, 續跑與寫出所依之既有檔案之讀取: 只有不存在(ENOENT)者回傳def; 讀不到者以固定訊息`can not read a folder of the work root`拋出(系統錯誤碼於code), 不得當成沒有(journal會被清空重記, 輸出夾之既有檔會被覆寫)
+let readOrMissing = (fun, def) => readIfExists(fun, def, { codes: ['ENOENT'] })
+
+
+//dataKeysOf, 策略檔內容所用之序列key(K線與各條件之因子); 無法解析或無此等欄者為空陣列(該檔於重算時記為不合格, 不會略過)
+let dataKeysOf = (buf) => {
+    let data = null
+    try {
+        data = JSON.parse(buf.toString('utf8'))
+    }
+    catch (err) {}
+    let conds = get(data, 'conds', null)
+    return [...new Set([get(data, 'keyOhlc', null), ...(Array.isArray(conds) ? conds.map((v) => get(v, 'key', null)) : [])])].filter((key) => isestr(key))
+}
+
+//makeHashOf, 取序列檔內容雜湊之函數(key) => 雜湊, 同一檔只讀一次; 位置同w-data-tdprovide(先fdParam後fdOhlc); 不存在者為null, 讀不到者以固定訊息拋出
+let makeHashOf = (fdOhlc, fdParam) => {
+    let hashIn = (fd, key) => readIfExists(() => sha256Of(fs.readFileSync(path.resolve(fd, `${key}.json`))), null)
+    let kp = new Map()
+    return (key) => {
+        if (!kp.has(key)) {
+            kp.set(key, hashIn(fdParam, key) ?? hashIn(fdOhlc, key))
+        }
+        return kp.get(key)
+    }
+}
+
+
+//CODES_NOT_FOLDER, 來源夾確定不是既存資料夾之錯誤碼: 不存在、上層為檔案、連結循環、路徑過長; 其餘(權限、占用、開檔數過多等)為讀不到, 不得報為不存在
+let CODES_NOT_FOLDER = ['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG']
+
+
 /**
  * 策略庫重算: 既有策略不重新求解，逐檔把settings改記研究用本金uIni與基礎單位unit、摘要依新口徑(每單名義依基礎單位)重算後寫至另一夾
  *
  * 逐檔先做忠實重放(以檔內settings於其求解時間窗重跑官方runStrategy，摘要須與檔內逐欄相同；檔內fitness與現行calcFitness不同者另記fitnessStale，不擋重算、重算時以現行calcFitness重寫)；只有通過者才以新口徑重算，並斷言交易筆數、已平倉筆數、勝率與檔名不變；單一策略之最大持倉名義不設門檻(不剔除、不中止)，只統計超過uIni之隻數與最大者
  * 模式: verify只驗證、dry重算但不寫檔、write重算並寫至opt.fdOut；write遇任一不合格即中止(不再寫檔並列出；不可關閉)，verify與dry預設跑完並列出全部不合格(opt.stopOnError可改)
  * 寫出之安全(不得毀損或覆寫原策略庫; 下列檢查皆於寫入來源夾與輸出夾之前): 不提供原地寫回；fdOut與fdIn為同一夾或互為上下層即拋錯(以realpathSync.native正規化、win32不分大小寫、另以dev與ino比對目錄本體, 故大小寫、8.3短名、目錄連結之別名皆拒；檔案識別為0者不以識別比對；實體路徑取不到即拒絕執行)；fdReport不得等於或位於fdIn或fdOut之內(各模式皆檢)；建立fdOut之後再核一次三夾之關係(目錄本體之比對此時才生效)；無可續之journal時fdOut須不存在或不含*.json；暫存檔寫完再改名(目標被短暫開啟時重試)
- * 可中斷續跑: 每檔結果逐行記於opt.fdReport之journal_<mode>.jsonl(首行header記模式、資料夾、目標口徑、數據夾、時區、門檻與三個套件之版本，續跑時須相同；各列另記來源檔之位元組數與修改時刻)；續跑時已為ok或already者略過(來源檔之位元組數或修改時刻已變者重做；write另核對輸出檔之位元組數與雜湊，不符即重做)、不合格者重做；末行半截(中斷所致)者丟棄後續跑；同一fdReport以鎖檔recompute.lock防兩個重算同時使用(見recomputeLock.mjs)
+ * 可中斷續跑: 每檔結果逐行記於opt.fdReport之journal_<mode>.jsonl(首行header記模式、資料夾、目標口徑、數據夾、時區、門檻與三個套件之版本，續跑時須相同；各列另記來源檔之位元組數與修改時刻，以及所依據資料之內容雜湊：srcHash為策略檔、dataHashes為K線檔與該策略用到之各因子檔〔{key:雜湊}，不存在者為null〕)；續跑時已為ok或already者略過(來源檔之位元組數、修改時刻或上列任一雜湊已變者重做，先前版本之紀錄沒有雜湊者亦重做；write另核對輸出檔之位元組數與雜湊，不符即重做)、不合格者重做；末行半截(中斷所致)者丟棄後續跑；清空(不續跑者)與丟棄半截皆後於起跑前之全部檢核；already者寫出前核對來源檔仍為通過重放之同一份(以worker所讀位元組之雜湊)，其後被改寫或移除者該檔記error、不寫出；同一fdReport以鎖檔recompute.lock防兩個重算同時使用(見recomputeLock.mjs)
+ * 統計檔與續跑紀錄之整檔寫入(首行、丟棄末行半截後之回寫)以暫存檔改名完成，不留寫一半之檔，且與他檔為同一實體(硬連結)者不改到他檔；寫不出(含該路徑為連結)者throw `invalid <fdReport之來源名稱>: must allow writing files`(系統錯誤碼於err.code)；各檔結果照舊逐行追加
+ * 續跑紀錄、輸出夾與其既有檔只有不存在者才視為沒有；讀不到者(權限、占用、開檔數過多等)throw `can not read a folder of the work root`(不含路徑，系統錯誤碼於err.code)。起跑前之檢核(含來源檔之狀態、續跑時既有輸出檔之核對與清除前次中斷所遺之暫存檔)讀不到者先於清空或改寫紀錄與寫出任何策略檔，亦不改寫前次之統計檔；全部寫出後核對輸出夾之檔名時讀不到者亦throw同一訊息，此時策略檔與紀錄皆已寫出，統計檔標crashed；二者皆於排除後重跑即接續
+ * fdIn不存在或不是資料夾(跟進連結；懸空連結與檔案亦同)者throw `invalid opt.fdIn: must be an existing folder`；讀不到其狀態或無法列舉者throw `can not read a folder of the work root`，讀不到來源檔之狀態者(含列舉後消失者)throw `can not read a strategy file of the work root`(皆不含路徑，系統錯誤碼於err.code)，皆先於清空或改寫續跑紀錄與寫出任何策略檔
  * 結束時(含例外中止，標crashed)寫report_<mode>.json(統計)、failures_<mode>.json(全部不合格)、cross_<mode>.json(跨過入庫門檻與無門檻者之全部清單)、overUIni_<mode>.json(新口徑之最大持倉名義超過uIni者，只列不處置)、nameMismatch_<mode>.json(檔名與檔內交易次數級距不一致者，只列)，並回傳統計
  * 入庫門檻取檔內solve.thREquivalentCumuProfitOrLossFinalNormYear；檔內無門檻者，給opt.thEqYr即以之計(nThFallback)，未給則列為noThreshold、不計入跨門檻(套件不給預設門檻)
  * 檔內settings已等於目標者(uIni之數值相同、unit以buildBaseUnitNotional之key判同一口徑且記錄欄asOf、source與其他欄相同；檔內settings.uIni與settings.unit之數字字串與數字同值者視為相同〔回測套件1.1.43起對兩者皆收數字字串並轉型，忠實重放可通過〕，already者逐位複製含原字串寫法)且fitness為現行算法者為already；檔內settings.uIni為無效值(非數字字串、非正數或非數值型別)者於忠實重放時被回測套件拒絕，記error(訊息不含輸入值)、不中斷整批；選項之數字字串(uIni、unit、thEqYr、takeLimit、limit)檢測通過即轉為數值，錯誤訊息為`invalid opt.<名稱>: must be <種類>`、不含輸入值
- * 檔案系統判定改用wsemi既有函數: fdIn是否為資料夾經fsIsFolder(跟進連結；原以existsSync加statSync：資料夾、連結指向之資料夾、不存在、檔案、懸空連結之結果相同；僅existsSync為真而statSync因競態或權限而拋錯之極端情形，原拋原生錯誤〔訊息含路徑〕，現回否而拋固定訊息`invalid opt.fdIn: must be an existing folder`)；write之改名覆蓋經fsRenameFileSafe(Windows上占用類錯誤重試至多5次，第n次重試前等50*n毫秒，原為100*n毫秒；目標為資料夾或連結者立即拒絕不重試，原重試至用盡後拋原生錯誤)，失敗以固定訊息`invalid opt.fdOut: must allow writing strategy files (<錯誤碼>)`拋出(原拋原生錯誤，訊息含路徑)，暫存檔仍留待下次起跑清除；兩夾之關係判定見pathRelation.mjs；使用方須配合: 無
+ * 檔案系統操作改用wsemi既有函數: write之改名覆蓋經fsRenameFileSafe(Windows上占用類錯誤重試至多5次，第n次重試前等50*n毫秒，原為100*n毫秒；目標為資料夾或連結者立即拒絕不重試，原重試至用盡後拋原生錯誤)，失敗以固定訊息`invalid opt.fdOut: must allow writing strategy files (<錯誤碼>)`拋出(原拋原生錯誤，訊息含路徑)，暫存檔仍留待下次起跑清除；兩夾之關係判定見pathRelation.mjs；使用方須配合: 無
  * 只處理fdIn第1層之json檔(依檔名排序)；不新增、不刪除、不改名任何策略檔；相對路徑皆相對於呼叫時之工作目錄(process.cwd())
  * 時間口徑: 忠實重放以檔內settings(含其intervalSec、timeBasis)；cfg.timeBasis有給時目標口徑另含{intervalSec,timeBasis}(新口徑之settings記之，摘要依之重算；交易筆數、已平倉筆數、勝率與檔名照常斷言不變)，未給時檔內之時間欄原樣保留(同既有)
  * 交易次數級距: 檔名之不變檢查與nameMismatch以檔內solve.levelNumTradeBounds(以w-trade-solve之opt.levelNumTradeBounds求得者)呼叫genStrategyFileName，未記者為預設級距(同既有)
@@ -161,8 +194,9 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     //fdIn
     let vIn = pathOptOf(get(opt, 'fdIn'), 'opt.fdIn')
     let fdIn = vIn !== null ? path.resolve(vIn) : cfg.fds.strategies
-    if (!fsIsFolder(fdIn, { followLink: true })) { //連結指向之資料夾視為資料夾(同原existsSync與statSync之跟進連結), 懸空連結、檔案、無權限者為否
-        throw new Error(`invalid opt.fdIn: must be an existing folder`)
+    let msgIn = 'invalid opt.fdIn: must be an existing folder'
+    if (!readIfExists(() => fs.statSync(fdIn).isDirectory(), false, { codes: CODES_NOT_FOLDER })) { //連結指向之資料夾視為資料夾; 不存在、懸空連結、檔案為否; 讀不到者以固定訊息拋出
+        throw new Error(msgIn)
     }
 
     //target, 目標口徑: unit經normalizeUnit(數字字串轉為數值), uIni為有效正數(數字或數字字串, 通過即轉為數值; 檢測之值即使用之值)
@@ -253,7 +287,11 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     let onProgress = get(opt, 'onProgress', null)
 
     //files
-    let all = fs.readdirSync(fdIn).filter((f) => f.endsWith('.json')).sort()
+    let names = readIfExists(() => fs.readdirSync(fdIn), null, { codes: CODES_NOT_FOLDER })
+    if (names === null) { //上述檢查後被刪除或換成檔案
+        throw new Error(msgIn)
+    }
+    let all = names.filter((f) => f.endsWith('.json')).sort()
     let selected = all
     let files = get(opt, 'files', null)
     if (files !== null) {
@@ -293,6 +331,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     let nFromJournal = 0
     let nRedo = 0
     let started = false
+    let msgReadSrc = 'can not read a strategy file of the work root'
     let versions = { 'w-trade-strategy': pkgVersionOf('w-trade-strategy'), 'w-trade-solve': pkgVersionOf('w-trade-solve'), 'w-trade-backtest': pkgVersionOf('w-trade-backtest') }
 
     //buildReport, 統計(本次與journal之全部選取檔)並寫出各檔
@@ -334,7 +373,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         let namesSame = null
         if (mode === 'write' && complete) {
             //輸出夾之*.json皆屬journal已記為寫出者, 且涵蓋本次所選; 全庫時另須檔數等於fdIn之檔數(檔名集合相同)
-            let have = fs.readdirSync(fdOut).filter((f) => f.endsWith('.json'))
+            let have = readOrMissing(() => fs.readdirSync(fdOut), []).filter((f) => f.endsWith('.json'))
             let haveSet = new Set(have)
             let written = (f) => {
                 let e = entries.get(f)
@@ -382,12 +421,13 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
             elapsedMs,
             msPerFile: i > 0 ? elapsedMs / i : null,
         }
-        fs.writeFileSync(path.resolve(fdReport, `report_${mode}.json`), JSON.stringify(report, null, 2), 'utf8')
-        fs.writeFileSync(path.resolve(fdReport, `failures_${mode}.json`), JSON.stringify(failures, null, 2), 'utf8')
-        fs.writeFileSync(path.resolve(fdReport, `cross_${mode}.json`), JSON.stringify({ down, up, noThreshold }, null, 2), 'utf8')
-        fs.writeFileSync(path.resolve(fdReport, `nameMismatch_${mode}.json`), JSON.stringify(nameMismatch, null, 2), 'utf8')
+        let writeReport = (name, v) => writeJson(path.resolve(fdReport, `${name}_${mode}.json`), v, { name: nameReport })
+        writeReport('report', report)
+        writeReport('failures', failures)
+        writeReport('cross', { down, up, noThreshold })
+        writeReport('nameMismatch', nameMismatch)
         if (target) {
-            fs.writeFileSync(path.resolve(fdReport, `overUIni_${mode}.json`), JSON.stringify(over, null, 2), 'utf8')
+            writeReport('overUIni', over)
         }
         return report
     }
@@ -398,13 +438,14 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         let fpJournal = path.resolve(fdReport, `journal_${mode}.jsonl`)
         let header = { header: true, mode, fdIn, fdOut, target, fdOhlc: cfg.fds.ohlc, fdParam: cfg.fds.param, timeZone: cfg.timeZone, thEqYr, versions }
         let resumed = false
-        if (resume && fs.existsSync(fpJournal)) {
-            let text = fs.readFileSync(fpJournal, 'utf8')
+        let kept = null //續跑而末行為半截(中斷所致)時, 丟棄半截後之紀錄全文; 其他情形為null
+        let text = resume ? readOrMissing(() => fs.readFileSync(fpJournal, 'utf8'), null) : null
+        if (text !== null) {
             let segs = text.split('\n')
             let tail = segs.pop() //末段: 以換行結尾時為空字串, 否則為中斷所遺之半截
             if (tail.trim() !== '') {
                 journalTruncated = 1
-                fs.writeFileSync(fpJournal, segs.map((l) => `${l}\n`).join(''), 'utf8') //丟棄半截, 使其後之追加對齊
+                kept = segs.map((l) => `${l}\n`).join('')
             }
             let lines = segs.filter((l) => l.trim() !== '')
             let h = lines.length > 0 ? JSON.parse(lines[0]) : null
@@ -418,11 +459,56 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
             resumed = true
         }
 
-        //fdOut, 無可續之journal(首次執行)時須不存在或不含*.json; 清除前次中斷所遺之暫存檔
-        if (mode === 'write') {
-            if (!resumed && fs.existsSync(fdOut) && fs.readdirSync(fdOut).some((f) => f.endsWith('.json'))) {
-                throw new Error(`opt.fdOut已含*.json, 首次執行須為不存在或不含*.json之夾`)
+        //fdOut, 無可續之journal(首次執行)時須不存在或不含*.json
+        if (mode === 'write' && !resumed && readOrMissing(() => fs.readdirSync(fdOut), []).some((f) => f.endsWith('.json'))) {
+            throw new Error(`opt.fdOut已含*.json, 首次執行須為不存在或不含*.json之夾`)
+        }
+
+        //srcOf, 來源檔之位元組數與修改時刻、策略檔與其所用序列檔之內容雜湊(於派工前取得並記於journal, 其後才被改寫者續跑時即不同; 續跑時任一不同即重做); 讀不到者(含列舉後消失者)以固定訊息拋出(原生訊息含路徑)
+        let srcOf = new Map()
+        let hashOf = makeHashOf(cfg.fds.ohlc, cfg.fds.param)
+        for (let fn of selected) {
+            let { st, buf } = readIfExists(() => {
+                let fp = path.resolve(fdIn, fn)
+                return { st: fs.statSync(fp), buf: fs.readFileSync(fp) }
+            }, null, { codes: [], msg: msgReadSrc })
+            srcOf.set(fn, { srcBytes: st.size, srcMtimeMs: st.mtimeMs, srcHash: sha256Of(buf), dataHashes: Object.fromEntries(dataKeysOf(buf).map((key) => [key, hashOf(key)])) })
+        }
+
+        //isDone, 可略過者: ok/already且來源檔未變; write另核對輸出檔之位元組數與雜湊
+        let isDoneJ = (fn) => {
+            let e = entries.get(fn)
+            if (!(e && (e.status === 'ok' || e.status === 'already'))) {
+                return false
             }
+            let sc = srcOf.get(fn)
+            if (!Object.keys(sc).every((k) => isEqual(e[k], sc[k]))) {
+                return false
+            }
+            if (mode !== 'write') {
+                return true
+            }
+            let b = readOrMissing(() => fs.readFileSync(path.resolve(fdOut, fn)), null)
+            return b !== null && b.length === e.outBytes && sha256Of(b) === e.outHash
+        }
+        let jobs = []
+        for (let fn of selected) {
+            if (isDoneJ(fn)) {
+                nFromJournal++
+                let s = entries.get(fn).status
+                counts[s] = (counts[s] || 0) + 1
+            }
+            else {
+                if (entries.has(fn) && (entries.get(fn).status === 'ok' || entries.get(fn).status === 'already')) {
+                    nRedo++ //journal記為完成而來源檔或所依據之資料已變(含沒有雜湊之紀錄), 或輸出檔缺或不符, 重做
+                }
+                jobs.push({ fn })
+            }
+        }
+
+        //以上只讀取: 續跑紀錄、來源檔之狀態與既有輸出檔有任一讀不到者, 於此之前即拋錯, 紀錄與輸出夾皆不動
+        //fdOut, 建立並清除前次中斷所遺之暫存檔
+        if (mode === 'write') {
             if (isfun(hooks.beforeEnsureFdOut)) {
                 hooks.beforeEnsureFdOut()
             }
@@ -434,58 +520,20 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
                 throw err
             }
             checkFolders() //建立後再核一次(目錄本體之比對此時才生效)
-            for (let f of fs.readdirSync(fdOut)) {
+            for (let f of readOrMissing(() => fs.readdirSync(fdOut), [])) {
                 if (f.endsWith('.tmp-recompute')) {
                     fs.rmSync(path.resolve(fdOut, f), { force: true })
                 }
             }
         }
-        if (!resumed) {
-            fs.writeFileSync(fpJournal, JSON.stringify(header) + '\n', 'utf8')
-        }
-        started = true
 
-        //srcOf, 來源檔之位元組數與修改時刻(於派工前取得並記於journal; 續跑時不同即重做)
-        let srcOf = new Map()
-        for (let fn of selected) {
-            let st = fs.statSync(path.resolve(fdIn, fn))
-            srcOf.set(fn, { srcBytes: st.size, srcMtimeMs: st.mtimeMs })
+        //journal之首次改寫, 後於上列全部檢核: 不續跑者清空而寫入header, 續跑而末行為半截者丟棄半截(使其後之追加對齊)
+        let text1 = resumed ? kept : `${JSON.stringify(header)}\n`
+        if (text1 !== null) {
+            chkFsResult(fsWriteTextAtomic(fpJournal, text1), `invalid ${nameReport}: must allow writing files`)
         }
 
-        //isDone, 可略過者: ok/already且來源檔未變; write另核對輸出檔之位元組數與雜湊
-        let isDoneJ = (fn) => {
-            let e = entries.get(fn)
-            if (!(e && (e.status === 'ok' || e.status === 'already'))) {
-                return false
-            }
-            let sc = srcOf.get(fn)
-            if (e.srcBytes !== sc.srcBytes || e.srcMtimeMs !== sc.srcMtimeMs) {
-                return false
-            }
-            if (mode !== 'write') {
-                return true
-            }
-            let fp = path.resolve(fdOut, fn)
-            if (!fs.existsSync(fp)) {
-                return false
-            }
-            let b = fs.readFileSync(fp)
-            return b.length === e.outBytes && sha256Of(b) === e.outHash
-        }
-        let jobs = []
-        for (let fn of selected) {
-            if (isDoneJ(fn)) {
-                nFromJournal++
-                let s = entries.get(fn).status
-                counts[s] = (counts[s] || 0) + 1
-            }
-            else {
-                if (entries.has(fn) && (entries.get(fn).status === 'ok' || entries.get(fn).status === 'already')) {
-                    nRedo++ //journal記為完成而來源檔已變或輸出檔缺或不符, 重做
-                }
-                jobs.push({ fn })
-            }
-        }
+        started = true //以上皆為起跑前之檢核, 失敗者不寫報告
 
         //run
         n = jobs.length
@@ -502,21 +550,23 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
             if (!r) {
                 r = { fn, status: 'error', detail: 'worker job failed' }
             }
-            let { out, ...e } = r
+            let { out, srcHash, ...e } = r
+            let data = null //須寫出之內容
+            if (mode === 'write' && e.status === 'ok') {
+                data = Buffer.from(JSON.stringify(out, null, 2), 'utf8')
+            }
+            else if (mode === 'write' && e.status === 'already') {
+                data = readIfExists(() => fs.readFileSync(path.resolve(fdIn, fn)), null, { msg: msgReadSrc })
+                if (data === null || sha256Of(data) !== srcHash) { //逐位複製之內容須為通過重放之同一份: 重放之後被改寫或移除者未經驗證, 列為失敗而不寫出
+                    data = null
+                    e = { fn, status: 'error', detail: 'the source file was changed after it was replayed' }
+                }
+            }
             Object.assign(e, srcOf.get(fn))
-            if (mode === 'write') {
-                let data = null
-                if (e.status === 'ok') {
-                    data = Buffer.from(JSON.stringify(out, null, 2), 'utf8')
-                }
-                else if (e.status === 'already') {
-                    data = fs.readFileSync(path.resolve(fdIn, fn))
-                }
-                if (data !== null) {
-                    writeAtomic(path.resolve(fdOut, fn), data)
-                    e.outBytes = data.length
-                    e.outHash = sha256Of(data)
-                }
+            if (data !== null) {
+                writeAtomic(path.resolve(fdOut, fn), data)
+                e.outBytes = data.length
+                e.outHash = sha256Of(data)
             }
             entries.set(fn, e)
             fs.appendFileSync(fpJournal, JSON.stringify(e) + '\n', 'utf8')
@@ -552,10 +602,10 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         return buildReport(null)
     }
     catch (err) {
-        //例外中止: 已開始處理者寫部分報告(標crashed)後再拋出; 起跑前之檢核失敗(header不符、fdOut非空等)不寫報告, 以免覆蓋前次之報告
+        //例外中止: 已開始處理者寫部分報告(標crashed)後再拋出; 起跑前之檢核失敗(header不符、fdOut非空、既有檔讀不到等)不寫報告, 以免覆蓋前次之報告
         if (started) {
             try {
-                buildReport(err && err.message ? err.message : err)
+                buildReport(String((err && err.message) || err || 'unknown')) //所擲之值為null等者亦標crashed
             }
             catch (err2) {}
         }

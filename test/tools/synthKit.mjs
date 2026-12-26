@@ -107,6 +107,14 @@ let cfgOf = (fdTmp, n, ov = {}) => {
 }
 
 
+//writeCacheStub, 寫出最小之有效先觸快取檔(無K線, 止盈止損比例只有5, 方向為多與空), 供只須通過sweepCfgOf之檢查而不實際普測之案
+let writeCacheStub = (fpCache) => {
+    fs.mkdirSync(path.dirname(fpCache), { recursive: true })
+    fs.writeFileSync(fpCache, JSON.stringify({ meta: { tps: [5], modes: ['long', 'short'] }, bars: {} }), 'utf8')
+    return fpCache
+}
+
+
 export {
     FD_TEST,
     FD_PACK,
@@ -116,5 +124,6 @@ export {
     genTimes,
     genArrPrice,
     genArrIndex,
-    cfgOf
+    cfgOf,
+    writeCacheStub
 }

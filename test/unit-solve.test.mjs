@@ -1,8 +1,10 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import { syncBuiltinESMExports } from 'module'
 import createPipeline from '../src/createPipeline.mjs'
-import { EVENT_KEYS, SOLVE_OPT_KEYS } from '../src/solve/solve.mjs'
+import wt, { Worker } from 'worker_threads'
+import { EVENT_KEYS, SOLVE_OPT_KEYS, createSolver } from '../src/solve/solve.mjs'
 import { COMPS_ALL, classifyKeys, allowedComps, parseComps, prepareSolve } from '../src/solve/solveRound.mjs'
 import { isKeyCloseOnly, filterKeysCloseOnly, compsCloseOnly } from '../src/params/keysCloseOnly.mjs'
 import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
@@ -17,6 +19,8 @@ import { untilOne, quickDetOf } from './tools/solveDet.mjs'
 //  gate(opt.gate, 每輪起跑前之資源閘): 每輪(含workers>0各worker之第1輪)起跑前由主程序await後才放行; 閘後再查停止條件, 成立即不放行;
 //    閘拋錯記入errors並觸發onError、照常放行; 起跑前(含workers>0)已達停止條件即不起跑;
 //    閘等待期間停止條件成立時, 正在等放行之worker必須收到stop並結束(start()必結算)
+//  回呼(onReady、onCandidate、onRound、onProgress、onError)與shouldStop拋錯: start()以該錯誤拒絕(workers為0與大於0相同), 不成為主程序之未捕捉例外, 執行緒收尾; 其後閘之拒絕只記errors, 不再觸發回呼
+//  建立worker時即拋錯(workers>0): 已建立者全部結束後以該錯誤拒絕, 不起任何輪次、不觸發回呼
 
 
 let fdTmp = buildFdTmp('solve')
@@ -309,6 +313,275 @@ describe('solve', function() {
         await assert.rejects(sv.start(), /已啟動/)
     })
 
+    describe('回呼拋錯', function() {
+
+        //runBoom, 令名為name之回呼拋錯而求解; 回傳{err,boom,sv,uncaught,nAfter}: uncaught為其間主程序之未捕捉例外與未處理之拒絕, nAfter()為拋錯後又被呼叫之回呼數
+        let nLib = 0
+        let runBoom = async (name, ov = {}, from = () => true, cfg = pl.cfg) => {
+            let boom = new Error(`${name} boom`)
+            let uncaught = []
+            let n = 0
+            let thrown = false
+            let evs = {}
+            for (let k of ['onReady', 'onCandidate', 'onRound', 'onProgress', 'onError', 'shouldStop']) {
+                evs[k] = (ev) => {
+                    if (thrown) {
+                        n++
+                    }
+                    if (k === name && from(ev)) {
+                        thrown = true
+                        throw boom
+                    }
+                }
+            }
+            let on = (err) => uncaught.push(err)
+            let saved = {}
+            for (let k of ['uncaughtException', 'unhandledRejection']) { //暫時取代測試框架之監聽, 自行收集
+                saved[k] = process.listeners(k)
+                process.removeAllListeners(k)
+                process.on(k, on)
+            }
+            let sv = createSolver(cfg, { ...quick, seed: 3, closeOnly: true, fdStrategies: path.resolve(fdTmp, `boom${++nLib}`), maxRounds: 3, ...evs, ...ov })
+            let err = null
+            try {
+                await Promise.race([
+                    guardP(sv.start(), `${name}拋錯後start()未結算`, () => sv.stop()),
+                    new Promise((resolve, reject) => { //未捕捉例外發生者即不再等(start()不會結算)
+                        let t = setInterval(() => {
+                            if (uncaught.length > 0) {
+                                clearInterval(t)
+                                sv.stop()
+                                reject(new Error('uncaught'))
+                            }
+                        }, 50)
+                        t.unref()
+                    }),
+                ])
+            }
+            catch (e) {
+                err = e
+            }
+            finally {
+                await new Promise((resolve) => setImmediate(resolve))
+                for (let k of Object.keys(saved)) {
+                    process.removeAllListeners(k)
+                    saved[k].forEach((f) => process.on(k, f))
+                }
+            }
+            return { err, boom, sv, uncaught, nAfter: () => n }
+        }
+
+        for (let workers of [0, 1]) {
+
+            it(`workers ${workers}: 各回呼與shouldStop拋錯 ⇒ start()以該錯誤拒絕, 無未捕捉例外, 狀態為error而無停止原因; 其後不再觸發回呼`, async function() {
+                this.timeout(300000)
+                let cases = [
+                    ['onReady', {}],
+                    ['onCandidate', {}],
+                    ['onRound', {}],
+                    ['onProgress', {}],
+                    ['shouldStop', {}, (st) => st.nRounds >= 1], //輪次結束時
+                ]
+                for (let [name, ov, from] of cases) {
+                    let r = await runBoom(name, { ...ov, workers }, from)
+                    assert.deepStrictEqual(r.uncaught, [], name)
+                    assert.strictEqual(r.err, r.boom, name)
+                    let st = r.sv.status()
+                    assert.deepStrictEqual([st.state, st.stopReason], ['error', null], name)
+                    assert.strictEqual(r.nAfter(), 0, name)
+                }
+                //閘resolve後之停止判斷
+                let passed = false
+                let r = await runBoom('shouldStop', {
+                    workers,
+                    gate: async () => {
+                        passed = true
+                    },
+                }, () => passed)
+                assert.deepStrictEqual(r.uncaught, [])
+                assert.strictEqual(r.err, r.boom)
+                assert.strictEqual(r.sv.status().nRounds, 0)
+            })
+
+        }
+
+        it('起跑前之停止判斷(shouldStop)即拋錯 ⇒ start()以該錯誤拒絕, 狀態為error, 0輪、不過閘、不起worker(workers 0、1、2)', async function() {
+            this.timeout(300000)
+            for (let workers of [0, 1, 2]) {
+                let nGate = 0
+                let r = await runBoom('shouldStop', {
+                    workers,
+                    gate: () => {
+                        nGate++
+                    },
+                })
+                let st = r.sv.status()
+                assert.deepStrictEqual(r.uncaught, [], `${workers}`)
+                assert.strictEqual(r.err, r.boom, `${workers}`)
+                assert.deepStrictEqual([st.state, st.stopReason, st.nRounds, st.errors, nGate], ['error', null, 0, [], 0], `${workers}`)
+                assert.strictEqual(r.nAfter(), 0, `${workers}`)
+                await assert.rejects(r.sv.start(), (e) => e.message.includes('state error')) //不得再啟動
+            }
+        })
+
+        it('workers 2: 一個worker之回呼拋錯 ⇒ 另一仍在閘內等待之worker亦結束, start()以該錯誤拒絕', async function() {
+            this.timeout(300000)
+            let hold = defer()
+            let gated = defer()
+            try {
+                let r = await runBoom('onRound', {
+                    workers: 2,
+                    gate: async (ev) => {
+                        if (ev.workerId === 1) {
+                            gated.resolve()
+                            await hold.promise
+                        }
+                        else {
+                            await gated.promise
+                        }
+                    },
+                })
+                assert.deepStrictEqual(r.uncaught, [])
+                assert.strictEqual(r.err, r.boom)
+                assert.strictEqual(r.sv.status().nRounds, 1)
+                hold.resolve() //結算後閘才放行: 不再判定停止條件(不呼叫shouldStop)
+                await new Promise((resolve) => setImmediate(resolve))
+                assert.strictEqual(r.nAfter(), 0)
+            }
+            finally {
+                hold.resolve()
+            }
+        })
+
+        it('workers 2: 求解已失敗後, 仍在等待之閘拒絕者只記入errors, 不再觸發回呼(拒絕於start()結算之前與之後)', async function() {
+            this.timeout(300000)
+            for (let when of ['結算前', '結算後']) {
+                let gated = defer()
+                let reject1 = null
+                let hold = new Promise((resolve, reject) => {
+                    reject1 = () => reject(new Error('gate boom'))
+                })
+                hold.catch(() => {}) //逾時等未走到閘者, 不留未處理之拒絕
+                let r = await runBoom('onRound', {
+                    workers: 2,
+                    gate: async (ev) => {
+                        if (ev.workerId === 1) {
+                            gated.resolve()
+                            await hold
+                        }
+                        else {
+                            await gated.promise
+                        }
+                    },
+                }, () => {
+                    if (when === '結算前') {
+                        reject1() //隨後onRound即拋錯: 閘之拒絕於失敗之後、結算之前送達
+                    }
+                    return true
+                })
+                assert.deepStrictEqual(r.uncaught, [], when)
+                assert.strictEqual(r.err, r.boom, when)
+                if (when === '結算後') {
+                    assert.deepStrictEqual(r.sv.status().errors, [], when)
+                    reject1()
+                    await new Promise((resolve) => setImmediate(resolve))
+                }
+                assert.deepStrictEqual(r.sv.status().errors.map((s) => s.split('\n')[0]), ['Error: gate boom'], when)
+                assert.strictEqual(r.nAfter(), 0, when)
+            }
+        })
+
+        it('建立worker時即拋錯(資源不足等): 已建立之worker全部結束後, start()以該錯誤拒絕; 不起任何輪次、不觸發回呼、無未捕捉例外', async function() {
+            this.timeout(300000)
+            for (let nOk of [0, 1, 2]) { //3個worker中第nOk+1個建立失敗
+                let boom = Object.assign(new Error('worker boom'), { code: 'ERR_WORKER_INIT_FAILED' })
+                let Real = wt.Worker
+                let made = []
+                let nCb = 0
+                let cb = () => {
+                    nCb++
+                }
+                wt.Worker = class extends Real {
+                    constructor(...args) {
+                        if (made.length >= nOk) {
+                            throw boom
+                        }
+                        super(...args)
+                        made.push(this)
+                    }
+                }
+                syncBuiltinESMExports()
+                try {
+                    let evs = Object.fromEntries(['gate', 'onReady', 'onCandidate', 'onRound', 'onProgress', 'onError'].map((k) => [k, cb]))
+                    let r = await runBoom('none', { workers: 3, ...evs })
+                    assert.strictEqual(r.err, boom, `${nOk}`)
+                    assert.strictEqual(made.length, nOk, '前提: 其前各worker確已建立')
+                    assert.deepStrictEqual(made.map((wk) => wk.threadId), made.map(() => -1), `${nOk}: 拒絕時已建立者皆已結束`)
+                    assert.deepStrictEqual(r.uncaught, [], `${nOk}`)
+                    let st = r.sv.status()
+                    assert.deepStrictEqual([st.state, st.stopReason, st.nRounds, st.errors, nCb], ['error', null, 0, [], 0], `${nOk}`)
+                }
+                finally {
+                    wt.Worker = Real
+                    syncBuiltinESMExports()
+                    await Promise.all(made.map((wk) => wk.terminate())) //未收掉者會使測試行程不退出
+                }
+            }
+        })
+
+        it('worker回報錯誤或執行緒拋錯時之onError本身拋錯 ⇒ start()以其錯誤拒絕(不懸置), worker之錯誤仍記於errors, 不再觸發回呼; onError不拋錯者照舊以worker之錯誤拒絕', async function() {
+            this.timeout(300000)
+            //worker回報錯誤: K線夾不存在使首輪失敗; 以閘使兩個worker皆就緒後才一起放行(否則後就緒者已收停止而不起跑, 不會回報錯誤)
+            let cx = { ...pl.cfg, fds: { ...pl.cfg.fds, ohlc: path.resolve(fdTmp, 'no-ohlc') } }
+            let both = defer()
+            let nGate = 0
+            let r = await runBoom('onError', {
+                workers: 2,
+                gate: async () => {
+                    nGate++
+                    if (nGate === 2) {
+                        both.resolve()
+                    }
+                    await both.promise
+                },
+            }, () => true, cx)
+            assert.deepStrictEqual(r.uncaught, [])
+            assert.strictEqual(r.err, r.boom)
+            assert.strictEqual(r.sv.status().errors.length, 2)
+            assert.strictEqual(r.nAfter(), 0)
+            let r2 = await runBoom('none', { workers: 1 }, () => true, cx)
+            assert.deepStrictEqual(r2.uncaught, [])
+            assert.strictEqual(r2.err.message, r2.sv.status().errors[0])
+            //執行緒之error事件: 截取主程序所掛之監聽, 於第1輪前代為觸發
+            let on = Worker.prototype.on
+            let hs = []
+            Worker.prototype.on = function(k, f) {
+                if (k === 'error') {
+                    hs.push(f)
+                }
+                return on.call(this, k, f)
+            }
+            let r3 = null
+            try {
+                r3 = await runBoom('onError', {
+                    workers: 1,
+                    onReady: () => {
+                        hs.at(-1)(new Error('thread boom'))
+                        hs.at(-1)(new Error('thread boom 2'))
+                    },
+                })
+            }
+            finally {
+                delete Worker.prototype.on
+            }
+            assert.deepStrictEqual(r3.uncaught, [])
+            assert.strictEqual(r3.err, r3.boom)
+            assert.strictEqual(r3.nAfter(), 0)
+            assert.deepStrictEqual(r3.sv.status().errors.map((s) => s.split('\n')[0]), ['Error: thread boom', 'Error: thread boom 2'])
+        })
+
+    })
+
     it('createPipeline.status彙整各階段', function() {
         let st = pl.status()
         assert.strictEqual(st.cfg.name, 'TST')
@@ -564,6 +837,105 @@ describe('solve', function() {
             assert.strictEqual(r3.stopReason, 'stop()')
             assert.strictEqual(r3.nRounds, 0)
             assert.strictEqual(c.rec.log.length, 0)
+        })
+
+        it('不懸置: in-process之閘不resolve時stop() ⇒ 立即結束等待而以已完成之輪數結算, 無任何後續輪次; 於閘內呼叫stop()者亦同; 其後閘才結束或拋錯者無作用', async function() {
+            this.timeout(300000)
+            for (let [label, nDone, inGate, late] of [
+                ['首輪前', 0, false, 'resolve'],
+                ['首輪前(閘內呼叫)', 0, true, 'resolve'],
+                ['第2輪前', 1, false, 'reject'],
+            ]) {
+                let rec = makeRec()
+                let hold = defer()
+                let uncaught = []
+                let on = (err) => uncaught.push(err)
+                let saved = process.listeners('unhandledRejection')
+                process.removeAllListeners('unhandledRejection')
+                process.on('unhandledRejection', on)
+                let sv = null
+                sv = pl.createSolver({
+                    ...quick,
+                    fdStrategies: lib(`g_in_hold${nDone}${inGate}`),
+                    maxRounds: 3, //兜底(非被測條件)
+                    ...evOpt(rec),
+                    gate: (ev) => {
+                        rec.add('gate')
+                        if (ev.nRounds < nDone) {
+                            return undefined
+                        }
+                        if (inGate) {
+                            sv.stop()
+                        }
+                        return hold.promise.then(() => {
+                            if (late === 'reject') {
+                                throw new Error('late boom')
+                            }
+                        })
+                    },
+                })
+                try {
+                    let p = sv.start()
+                    await rec.waitCount('gate', nDone + 1, `${label}進閘`, () => hold.resolve())
+                    if (!inGate) {
+                        sv.stop()
+                    }
+                    let r = await guardP(p, `${label}: stop()後start()未結算`, () => hold.resolve()) //此時閘仍未結束
+                    assert.deepStrictEqual([r.state, r.stopReason, r.nRounds, rec.count('round'), rec.count('gate')], ['done', 'stop()', nDone, nDone, nDone + 1], label)
+                    hold.resolve()
+                    await sleep(20)
+                    assert.deepStrictEqual([sv.status().state, sv.status().nRounds, rec.count('gate'), uncaught], ['done', nDone, nDone + 1, []], label)
+                }
+                finally {
+                    hold.resolve()
+                    process.removeAllListeners('unhandledRejection')
+                    saved.forEach((f) => process.on('unhandledRejection', f))
+                }
+            }
+        })
+
+        it('start()結算後閘才拋錯者: 不改動已回傳之物件(含其errors), 不呼叫onError; 只見於其後另取之status().errors(workers 0與2)', async function() {
+            this.timeout(300000)
+            //spec(規則帳本TS-15)
+            for (let workers of [0, 2]) {
+                let rec = makeRec()
+                let rejects = []
+                let evs = []
+                let sv = pl.createSolver({
+                    ...quick,
+                    fdStrategies: lib(`g_late_${workers}`),
+                    workers,
+                    maxRounds: 3, //兜底(非被測條件)
+                    ...(workers > 0 ? { closeOnly: true } : {}),
+                    ...evOpt(rec),
+                    onError: () => rec.add('error'),
+                    gate: (ev) => {
+                        evs.push(ev)
+                        let p = new Promise((resolve, reject) => rejects.push(reject))
+                        rec.add('gate')
+                        return p
+                    },
+                })
+                let n = Math.max(workers, 1)
+                let free = () => rejects.forEach((f) => f(new Error('late boom')))
+                try {
+                    let p = sv.start()
+                    await rec.waitCount('gate', n, `workers ${workers}: 皆進閘`, free)
+                    sv.stop()
+                    let r = await guardP(p, `workers ${workers}: stop()後start()未結算`, free)
+                    let s0 = JSON.stringify(r)
+                    assert.deepStrictEqual([r.state, r.errors], ['done', []], `workers ${workers}`)
+                    free()
+                    await new Promise((resolve) => setImmediate(resolve))
+                    assert.strictEqual(JSON.stringify(r), s0, `workers ${workers}`)
+                    assert.deepStrictEqual(evs.map((ev) => ev.errors), Array(n).fill([]), `workers ${workers}`) //交給閘之狀態亦為當下之值
+                    assert.strictEqual(rec.count('error'), 0, `workers ${workers}`)
+                    assert.deepStrictEqual(sv.status().errors.map((s) => s.split('\n')[0]), Array(n).fill('Error: late boom'), `workers ${workers}`) //前提: 閘確已拋錯而被接住
+                }
+                finally {
+                    free()
+                }
+            }
         })
 
         it('不懸置: workers 2 兩個worker皆在閘內等待時stop() ⇒ start()結算, 無任何輪次', async function() {
