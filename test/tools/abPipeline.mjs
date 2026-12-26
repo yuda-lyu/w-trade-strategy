@@ -12,6 +12,7 @@
 //  做法: 載入src前凍結Date(wsemi之random以載入時刻為種子), 載入後還原; Math.random以固定種子替換; 去重之普測以1個worker跑(其結果依完成次序);
 //    各階段(buildOhlc、buildParams、buildCache、sweepSingle、sweepPairs、solve加速核心與完整版)之回傳、事件、status, 及整個工作根之輸出樹(全部檔名之清單與每檔之內容; json經遮蔽時間欄與工作路徑, 其餘檔遮蔽工作路徑)逐項記雜湊;
 //    先對同一份src連跑兩次(標籤不同)證明本工具可重現, 再與基準版之src(如git archive解出之舊碼, 相依經上層node_modules解析)比較
+//  新增檔: 依設計新增於工作根之紀錄檔(NEW_FILES)不列入比對, 只計個數並於--diff印出(其餘檔一律逐檔比對, 多一檔或少一檔皆列為不同)
 //  --raw之遮蔽(test/tools/abMask.mjs): 下載套件寫入或回傳之執行當下時刻(缺口檔與fetch回傳之firstValid、lastValid、markedAt, 及最後一個缺口範圍之to、n)遮為<t>, 其餘原樣比對;
 //    假交易所可供應時間之後之分段數隨牆鐘每過一小時增加(fetch之items、缺口檔之範圍個數、requests之筆數), 故兩次--raw須於同一個牆鐘小時內執行, --diff於跨小時時印出警示
 import fs from 'fs'
@@ -24,6 +25,9 @@ import { maskRawTimes } from './abMask.mjs'
 
 let FD_TEST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 let FD_AB = path.resolve(FD_TEST, '_tmp', 'abPipeline')
+
+//NEW_FILES, 晚於1.0.89之版本新增於工作根之紀錄檔(相對路徑之結尾): 因子所依據之K線之雜湊
+let NEW_FILES = ['meta/paramsSource.json']
 
 //hourOf, 牆鐘小時(UTC, 'YYYY-MM-DDTHH'); --raw各情境於起迄各記一次, --diff據以警示跨小時之兩次執行
 let hourOf = () => new Date().toISOString().slice(0, 13)
@@ -67,7 +71,9 @@ let diffMode = (tagA, tagB) => {
     let nB = Object.values(b).reduce((t, r) => t + r.nFiles, 0)
     let tA = Object.values(a).reduce((t, r) => t + (r.nTree || 0), 0)
     let tB = Object.values(b).reduce((t, r) => t + (r.nTree || 0), 0)
-    console.log(`情境 ${Object.keys(a).length}/${Object.keys(b).length}、策略檔 ${nA}/${nB}、輸出樹之檔 ${tA}/${tB}、不同之項目 ${diffs.length}`)
+    let wA = Object.values(a).reduce((t, r) => t + (r.nNew || 0), 0)
+    let wB = Object.values(b).reduce((t, r) => t + (r.nNew || 0), 0)
+    console.log(`情境 ${Object.keys(a).length}/${Object.keys(b).length}、策略檔 ${nA}/${nB}、輸出樹之檔 ${tA}/${tB}、不同之項目 ${diffs.length}(不列入比對之新增檔[${NEW_FILES.join('、')}] ${wA}/${wB})`)
     for (let d of diffs.slice(0, 50)) {
         console.log(d)
     }
@@ -205,6 +211,7 @@ let runChain = async (pl, put, light = false, o = {}) => {
 //dumpTree, 整個工作根之輸出樹: 檔名清單(新增或消失之檔皆被抓到)與每檔之內容; keep為路徑過濾(相對工作根, 以/分隔)
 let dumpTree = (fdRoot, put, keep = () => true) => {
     let rels = []
+    let nNew = 0
     let walk = (d) => {
         for (let nm of fs.readdirSync(d).sort()) {
             let p = path.resolve(d, nm)
@@ -213,7 +220,10 @@ let dumpTree = (fdRoot, put, keep = () => true) => {
             }
             else {
                 let rel = path.relative(fdRoot, p).split(path.sep).join('/')
-                if (keep(rel)) {
+                if (NEW_FILES.some((v) => rel === v || rel.endsWith(`/${v}`))) {
+                    nNew++
+                }
+                else if (keep(rel)) {
                     rels.push(rel)
                 }
             }
@@ -251,7 +261,7 @@ let dumpTree = (fdRoot, put, keep = () => true) => {
             nFiles++
         }
     }
-    return { nFiles, nTree: rels.length }
+    return { nFiles, nTree: rels.length, nNew }
 }
 
 //newPut, 記雜湊並寫傾印檔
@@ -339,7 +349,7 @@ if (useExt) {
             await runChain(pl, put, false, c)
         }
         let r = dumpTree(fd, put)
-        result[name] = { nFiles: r.nFiles, nTree: r.nTree, items }
+        result[name] = { nFiles: r.nFiles, nTree: r.nTree, nNew: r.nNew, items }
         fs.rmSync(fd, { recursive: true, force: true })
         console.log(name, 'files', r.nFiles, 'tree', r.nTree, 'items', Object.keys(items).length)
         nextSeed++
@@ -369,7 +379,7 @@ else if (!useRaw) {
             put('buildOhlc', await pl.buildOhlc())
             await runChain(pl, put)
             let r = dumpTree(pl.cfg.root, put)
-            result[name] = { nFiles: r.nFiles, nTree: r.nTree, items }
+            result[name] = { nFiles: r.nFiles, nTree: r.nTree, nNew: r.nNew, items }
             fs.rmSync(fd, { recursive: true, force: true })
             console.log(name, 'files', r.nFiles, 'tree', r.nTree, 'items', Object.keys(items).length)
             nextSeed++
@@ -415,7 +425,7 @@ else {
             }
             let r = dumpTree(pl.cfg.root, put, keep)
             rawHours[name] = [h0, hourOf()]
-            result[name] = { nFiles: r.nFiles, nTree: r.nTree, items }
+            result[name] = { nFiles: r.nFiles, nTree: r.nTree, nNew: r.nNew, items }
             fs.rmSync(fd, { recursive: true, force: true })
             console.log(name, 'files', r.nFiles, 'tree', r.nTree, 'items', Object.keys(items).length)
             nextSeed++

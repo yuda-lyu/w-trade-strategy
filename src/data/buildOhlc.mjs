@@ -7,22 +7,25 @@ import filter from 'lodash-es/filter.js'
 import flatten from 'lodash-es/flatten.js'
 import sortBy from 'lodash-es/sortBy.js'
 import last from 'lodash-es/last.js'
-import isnum from 'wsemi/src/isnum.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import cdbl from 'wsemi/src/cdbl.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsTreeFolder from 'wsemi/src/fsTreeFolder.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import wdc from 'w-data-csv/src/WDataCsv.mjs'
 import { makeOtt } from '../util/ott.mjs'
 import { readJsonOr, writeJson, nowIso } from '../util/fsx.mjs'
+import { putMark, dropMark } from '../util/mark.mjs'
+import { fpOhlcMarkOf } from './readOhlc.mjs'
 import { INTERVAL_SEC_DEFAULT, rawKeyOf } from '../cfg.mjs'
 import { checkBasis } from '../util/basis.mjs'
 import { hasSkippedTime } from '../util/wallClock.mjs'
+import { optBol } from '../util/readOpt.mjs'
 
 
 /**
@@ -58,6 +61,9 @@ let HEADS_INDEX = [
 //KEY_TIME, 開盤時間欄位
 let KEY_TIME = 'time'
 
+//KEYS_TIME, 分段csv內為時間字串之欄位, 其餘皆為數值
+let KEYS_TIME = [KEY_TIME, 'CloseTime']
+
 
 //cvRow, 數值字串轉數值、字串去前後空白; 以isenum判定(只收有限之十進位數值或其字串: isnum另收Infinity、'Infinity'、'0x10'、'1e400'等, 經cdbl變為1.797e308或16而靜默寫入)
 let cvRow = (dt) => {
@@ -73,10 +79,60 @@ let cvRow = (dt) => {
 }
 
 
+//isBlankRow, 分段csv之空白行(含只有空白字元者): 解析結果為沒有任何欄, 或只有一欄且為空白
+let isBlankRow = (dt) => {
+    let vs = Object.values(dt)
+    return vs.length === 0 || (vs.length === 1 && vs[0].trim() === '')
+}
+
+
+//readCsvRow, 檢核並轉換分段csv之一列(只取heads所列之欄): 時間欄須為有效時間字串, 其餘須為有限之十進位數值, 空值與缺欄皆不合; at為該列之位置, 供訊息指出
+let readCsvRow = (dt, heads, at) => {
+    let row = {}
+    for (let k of heads) {
+        let v = isestr(dt[k]) ? dt[k].trim() : ''
+        let useTime = KEYS_TIME.includes(k)
+        if (!(useTime ? istime(v) : isenum(v))) {
+            throw new Error(`invalid csv.${k}: must be ${useTime ? `a time string 'YYYY-MM-DDTHH:mm:ss'` : 'a finite decimal number'} (${at})`)
+        }
+        row[k] = useTime ? v : cdbl(v)
+    }
+    return row
+}
+
+
+//eachCsvRows, 依檔名次序逐檔讀取分段csv資料夾, 各檔以fun(rows)交出其[{row,at}], at為該列之位置
+let eachCsvRows = async (fdSrcCsv, heads, fun) => {
+
+    let hs = [KEY_TIME, ...heads]
+    let chead = hs.join(',')
+
+    let vfps = fsTreeFolder(fdSrcCsv, { levelLimit: 1 }) //僅第1層(分段檔與_gaps.json同夾; opt.levelLimit未給會窮舉全部層級, 故須明給1)
+    vfps = filter(vfps, { isFolder: false })
+    vfps = filter(vfps, (v) => v.name.toLowerCase().endsWith('.csv')) //副檔名不分大小寫('A.CSV'亦讀)
+    vfps = sortBy(vfps, 'name') //分段檔名為時間tag, 依名排序即依時間排序
+
+    await pmSeries(vfps, async (v) => {
+        let c = fs.readFileSync(v.path, 'utf8')
+        c = chead + '\n' + c
+        let ltdt = await wdc.parseCsv(c)
+        let rows = []
+        each(ltdt, (dt, i) => { //補上之表頭為解析所用, 故第i個結果即原檔之第i+1列
+            if (!isBlankRow(dt)) {
+                let at = `line ${i + 1} of ${v.name}`
+                rows.push({ row: readCsvRow(dt, hs, at), at })
+            }
+        })
+        fun(rows)
+    })
+}
+
+
 /**
  * 讀取w-dwdata-binance saveData產出之分段csv資料夾，合併為K線陣列(僅保留heads欄位，數值字串轉數值)
  *
- * 只讀第1層之檔案，副檔名.csv不分大小寫(原本只認小寫.csv，'A.CSV'被略過；使用方須配合: 資料夾內大寫副檔名之csv現會被讀入，如不應讀入須移出該夾)；欄位值為Infinity、'Infinity'、'0x10'、'1e400'等isnum收而非有限十進位數值者即throw `invalid csv.<欄位>: must be a finite decimal number`(不含欄位值；原本經cdbl靜默寫入1.797e308或16)
+ * 只讀第1層之檔案，副檔名.csv不分大小寫(原本只認小寫.csv，'A.CSV'被略過；使用方須配合: 資料夾內大寫副檔名之csv現會被讀入，如不應讀入須移出該夾)
+ * 各列之time與CloseTime(heads有列時)須為有效時間字串，其餘heads欄位須為有限之十進位數值，不合者(含空值、缺欄、非數字文字、Infinity、'0x10'、'1e400')即throw `invalid csv.<欄位>: must be a time string 'YYYY-MM-DDTHH:mm:ss' (line <列號> of <檔名>)`或`invalid csv.<欄位>: must be a finite decimal number (line <列號> of <檔名>)`(列號自1起；不含欄位值)；空白行(含檔尾者)略過，heads以外之欄不檢。原本: 沒有時間之列靜默丟棄，空值、非數字文字與不合格式之時刻原樣寫入序列; 使用方須配合: 分段檔有不合之列者刪除該檔後重新抓取
  *
  * @function
  * @param {String} fdSrcCsv 輸入分段csv資料夾路徑字串
@@ -88,43 +144,21 @@ let cvRow = (dt) => {
  * let arr = await readCsvFolder('./data/raw/ETH/price/4hr', HEADS_PRICE)
  */
 let readCsvFolder = async (fdSrcCsv, heads) => {
-
-    let hs = [KEY_TIME, ...heads]
-    let kpHead = {}
-    for (let h of hs) {
-        kpHead[h] = true
-    }
-    let chead = hs.join(',')
-
-    let vfps = fsTreeFolder(fdSrcCsv, { levelLimit: 1 }) //僅第1層(分段檔與_gaps.json同夾; opt.levelLimit未給會窮舉全部層級, 故須明給1)
-    vfps = filter(vfps, { isFolder: false })
-    vfps = filter(vfps, (v) => v.name.toLowerCase().endsWith('.csv')) //副檔名不分大小寫('A.CSV'亦讀)
-    vfps = sortBy(vfps, 'name') //分段檔名為時間tag, 依名排序即依時間排序
-
     let rs = []
-    await pmSeries(vfps, async (v) => {
-        let c = fs.readFileSync(v.path, 'utf8')
-        c = chead + '\n' + c
-        let ltdt = await wdc.parseCsv(c)
-        let _ltdt = []
-        each(ltdt, (dt) => {
-            let _dt = {}
-            each(dt, (vv, kk) => {
-                if (kpHead[kk]) {
-                    if (isestr(vv) && isnum(vv) && !isenum(vv)) { //isnum收而isenum不收者(Infinity、'0x10'、'1e400'等): 原經cdbl靜默變為1.797e308或16, 現拒收(訊息不含欄位值)
-                        throw new Error(`invalid csv.${kk}: must be a finite decimal number`)
-                    }
-                    _dt[kk] = vv
-                }
-            })
-            if (isestr(_dt[KEY_TIME])) {
-                _ltdt.push(cvRow(_dt))
-            }
-        })
-        rs.push(_ltdt)
-    })
-
+    await eachCsvRows(fdSrcCsv, heads, (rows) => rs.push(map(rows, 'row')))
     return flatten(rs)
+}
+
+
+//chkNoDupTime, 已依時間升序之K線不得有時間相同之兩根(各週期、各來源皆同): 有則throw而指出各列之位置(不含時間值); whereOf為async (time) => 位置陣列, 只於有重複時才呼叫
+//  照收者只於4hr發生(其餘週期另有格線核對): 其後建先觸快取才因時間未遞增而失敗, 溢價指數者則始終不報錯
+let chkNoDupTime = async (arr, cointpe, whereOf) => {
+    for (let i = 1; i < arr.length; i++) {
+        let t = arr[i][KEY_TIME]
+        if (t === arr[i - 1][KEY_TIME]) {
+            throw new Error(`invalid ${cointpe} series: must not have duplicate bar times (${(await whereOf(t)).join(', ')})`)
+        }
+    }
 }
 
 
@@ -334,6 +368,29 @@ let edgesOf = (ott, arrP, arrI, intervalSec) => {
 
 
 /**
+ * 讀取並檢核buildOhlc之全部選項(不讀檔、不寫檔；buildOhlc與createPipeline之prepare共用，後者於抓取數據之前先檢)
+ *
+ * @function
+ * @param {Object} opt 輸入buildOhlc之設定物件，undefined與null為未給
+ * @param {String} [name='opt'] 輸入錯誤訊息所用之設定物件名稱(程式常數)，預設'opt'
+ * @returns {Object} 回傳{dropIncomplete,allowGaps}；給了而非布林者throw `invalid <name>.<鍵>: must be a boolean`
+ * @example
+ *
+ * console.log(JSON.stringify(readOhlcOpt({ dropIncompleteLastBar: false })))
+ * // => {"dropIncomplete":false,"allowGaps":true}
+ *
+ */
+let readOhlcOpt = (opt, name = 'opt') => {
+    let rd = getOptReader('w-trade-strategy buildOhlc', opt, { name })
+    rd.assertOpt()
+    return {
+        dropIncomplete: optBol(rd, 'dropIncompleteLastBar', true),
+        allowGaps: optBol(rd, 'allowGaps', true),
+    }
+}
+
+
+/**
  * 將原始K線數據整理為序列json並儲存至cfg.fds.ohlc
  *
  * cfg.source為'binance'時讀取fetchBinance下載之分段csv(資料夾為rawKeyOf(cfg): 直接下載者為interval，須合併者為w-dwdata-binance之合併輸出夾，含偏移與dayStart，故須與抓取時同一timeZone、dayStart、aggregateFrom)；為外部數據時取cfg.source.price與cfg.source.index(K線陣列或回傳K線陣列之async函數)
@@ -341,19 +398,21 @@ let edgesOf = (ott, arrP, arrI, intervalSec) => {
  * cfg.intervalSec非14400(4hr)時，寫出前以checkBarGrid核對時刻格線(相鄰時差為每根秒數之整數倍、cfg.timeBegin與訓練期各界線落在價格序列之格線上、溢價指數與價格同一格線)，不合即throw；4hr不核對(維持既有行為)
  * cfg.intervalSec非14400時，另依序列之相鄰時差判定期間內(首末根之間)之洞(gapsOf)與價格、溢價指數於共同區間內之根集合差：
  *   cfg.source為'binance'(交易所資料本身即有缺且補不回，故遇無數據之段略過並記錄，不拋錯)時預設放行(opt.allowGaps預設true)：把各洞與根集合差記入meta/ohlc.json之gaps並隨回傳，且以console.warn提示一則(內容只含序列名price/index與洞數，不含時刻或其他輸入值；無洞不提示)；兩序列於共同區間內之根集合不一致者，缺根之一方必有期間內之洞，故同此處置
- *   明給opt.allowGaps: false(嚴格模式; 只有false為嚴格，未給、null、其他值皆視為預設放行)時，遇洞即於寫檔前throw `invalid <price|index> series: must not have missing bars within the period when opt.allowGaps is false`
+ *   明給opt.allowGaps: false(嚴格模式)時，遇洞即於寫檔前throw `invalid <price|index> series: must not have missing bars within the period when opt.allowGaps is false`
  *   外部數據(股票等有交易日曆者，洞為常態)不拋，只於meta/ohlc.json之gaps記洞數與缺根數；尾端(晚於最末一根)之未收棒或缺根不屬期間內(合併時之未輸出之目標根另見fetchBinance之meta/aggregate.json)
  *   gaps另記edges(有溢價指數時): 價格與溢價指數之首、尾根數差(edgesOf; 共同區間外之差不屬上述判定), 尾端差逾1根時以console.warn印一則提示(不拋; 近期之溢價指數類因子缺值)
  *   4hr不判定、不加欄(維持既有行為; 使用者2026-11-19裁定: 幣安資料本身即有缺根處，故4hr之缺根不會被攔下; 4hr而由下載套件合併者〔如東京之4hr〕亦同，其未輸出之目標根見meta/aggregate.json)
  * 留用之各根(價格與溢價指數；各週期皆同)之時間標籤落在cfg.timeZone之空窗(日光節約開始等不存在之牆鐘；判定見util/wallClock.mjs之hasSkippedTime)者，於寫檔前throw `invalid <price|index> series: must not have bar times in a skipped hour of cfg.timeZone`(不含輸入值)；重複之小時(對應兩個時刻)照收，以較早之時刻計
+ * 留用之各根有時間相同者(各週期、各來源皆同)，於寫檔前throw `invalid <price|index> series: must not have duplicate bar times (<各列之位置>)`，位置於分段csv為`line <列號> of <檔名>`、於外部數據為`cfg.source.<price|index>[<索引>]`(不含時間值)。原本: 4hr照寫，價格者至buildCache才失敗，溢價指數者始終不報錯; 使用方須配合: 刪除重複之列(分段檔者刪除該檔後重新抓取)
  * 寫出前另以工作根之口徑標記檢查(checkBasis之stage 'ohlc'；標記存在而口徑不同或無法解析即throw；無標記而為非預設口徑者，該口徑所綁之既有產物〔param夾、meta/params.json、各策略夾等〕須為空，否則throw；皆先於寫任何K線檔；本階段不寫標記)
  * 寫出`${cfg.keyOhlc}.json`(與cfg.useIndex時之`${cfg.keyIndex}.json`)，並將{timeFirst,timeLast,nPrice,nIndex}(非4hr時另含gaps)記錄於cfg.fds.meta/ohlc.json
+ * 三檔分次寫出：於第一次寫檔之前寫下未完成標記(cfg.fds.meta/ohlc.incomplete.json)，全部寫成後移除；中斷或失敗者標記仍在，讀取K線之各階段(buildParams、buildCache、普測、求解、重算)皆拒絕執行，重新執行本函數即可
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {Boolean} [opt.dropIncompleteLastBar=true] 輸入是否剔除尚未收棒之最末根布林值，預設true
- * @param {Boolean} [opt.allowGaps=true] 輸入是否放行交易所來源於期間內之洞(非4hr時; 放行時各洞記入meta/ohlc.json之gaps並以console.warn提示洞數; 明給false時遇洞throw)布林值，預設true
+ * @param {Boolean} [opt.dropIncompleteLastBar=true] 輸入是否剔除尚未收棒之最末根布林值，預設true；給了(非undefined、null)而非布林者throw `invalid opt.dropIncompleteLastBar: must be a boolean`(原本除false外皆視為true)；opt給了而非一般物件者throw `invalid opt: must be a readable object`
+ * @param {Boolean} [opt.allowGaps=true] 輸入是否放行交易所來源於期間內之洞(非4hr時; 放行時各洞記入meta/ohlc.json之gaps並以console.warn提示洞數; 明給false時遇洞throw)布林值，預設true；給了而非布林者throw `invalid opt.allowGaps: must be a boolean`(原本: 除false外皆視為放行)
  * @returns {Promise} 回傳Promise，resolve為{keyOhlc,keyIndex,timeFirst,timeLast,nPrice,nIndex,changed,at}(非4hr時另含gaps：{price:{nGaps,nBars[,list]},index:{nGaps,nBars[,list]}|null,mismatch:{nOnlyPrice,nOnlyIndex[,onlyPrice,onlyIndex]}|null,edges:{headBars,tailBars}|null}，list與時刻清單只於交易所來源記)，changed為與前次meta相比數據是否有變
  * @example
  * need test in nodejs.
@@ -363,33 +422,39 @@ let edgesOf = (ott, arrP, arrI, intervalSec) => {
  */
 let buildOhlc = async (cfg, opt = {}) => {
 
-    let dropIncomplete = get(opt, 'dropIncompleteLastBar', true) !== false
-    let allowGaps = get(opt, 'allowGaps', true) !== false //只有明給false為嚴格模式, 其餘(未給、null、其他值)視為預設放行(K3)
+    let { dropIncomplete, allowGaps } = readOhlcOpt(opt)
     let ott = makeOtt(cfg.timeZone)
 
     //basis, 工作根之口徑檢查(標記存在而口徑不同或無法解析即throw; 無標記而為非預設口徑者, 該口徑所綁之既有產物須為空; 皆先於任何讀寫; 本階段不寫標記)
     checkBasis(cfg, 'ohlc')
 
-    //getArr
+    //getArr, 回傳{arr,whereOf}: whereOf為async (time) => 該時間各列之位置(只於有重複時才呼叫, 故另讀一次而不逐列記下)
     let getArr = async (cointpe) => {
         if (cfg.source === 'binance') {
             let fdSrcCsv = path.resolve(cfg.fds.raw, cfg.name, cointpe, rawKeyOf(cfg)) //下載結果之資料夾: 直接下載者為interval(既有), 須合併者為下載套件之合併輸出夾(含偏移與dayStart)
             if (!fsIsFolder(fdSrcCsv)) {
                 throw new Error(`尚無下載數據資料夾[${fdSrcCsv}], 請先執行fetchData`)
             }
-            let arr = await readCsvFolder(fdSrcCsv, cointpe === 'price' ? HEADS_PRICE : HEADS_INDEX)
-            return sortBy(arr, KEY_TIME)
+            let heads = cointpe === 'price' ? HEADS_PRICE : HEADS_INDEX
+            let whereOf = async (t) => {
+                let ats = []
+                await eachCsvRows(fdSrcCsv, heads, (rows) => ats.push(...map(filter(rows, (v) => v.row[KEY_TIME] === t), 'at')))
+                return ats
+            }
+            return { arr: sortBy(await readCsvFolder(fdSrcCsv, heads), KEY_TIME), whereOf }
         }
         let src = cfg.source[cointpe]
         if (isfun(src)) {
             src = await src(cfg, cointpe)
         }
-        return normalizeExternal(src, cointpe)
+        let whereOf = async (t) => map(filter(map(src, (v, i) => [v[KEY_TIME], i]), ([ti]) => ti === t), ([, i]) => `cfg.source.${cointpe}[${i}]`)
+        return { arr: normalizeExternal(src, cointpe), whereOf }
     }
 
-    //arrP
-    let arrP = await getArr('price')
-    arrP = filter(arrP, (v) => v[KEY_TIME] >= cfg.timeBegin)
+    //arrP, 重複者於剔除未收棒之前檢查(其後只剔除最末一根, 同時間之另一根會留下)
+    let gotP = await getArr('price')
+    let arrP = filter(gotP.arr, (v) => v[KEY_TIME] >= cfg.timeBegin)
+    await chkNoDupTime(arrP, 'price', gotP.whereOf)
     if (dropIncomplete && arrP.length > 0 && !isBarComplete(ott, last(arrP)[KEY_TIME], cfg.intervalSec)) {
         arrP.pop()
     }
@@ -401,8 +466,9 @@ let buildOhlc = async (cfg, opt = {}) => {
     //arrI
     let arrI = null
     if (cfg.useIndex) {
-        arrI = await getArr('index')
-        arrI = filter(arrI, (v) => v[KEY_TIME] >= cfg.timeBegin && v[KEY_TIME] <= tEndP)
+        let gotI = await getArr('index')
+        arrI = filter(gotI.arr, (v) => v[KEY_TIME] >= cfg.timeBegin && v[KEY_TIME] <= tEndP)
+        await chkNoDupTime(arrI, 'index', gotI.whereOf)
         if (arrI.length === 0) {
             throw new Error(`溢價指數K線於timeBegin[${cfg.timeBegin}]之後無數據`)
         }
@@ -461,7 +527,9 @@ let buildOhlc = async (cfg, opt = {}) => {
         }
     }
 
-    //write
+    //write, 三檔分次寫出: 先寫下未完成標記, 全部寫成後移除
+    let fpMark = fpOhlcMarkOf(cfg)
+    putMark(fpMark, {}, 'cfg.fds.meta')
     writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyOhlc}.json`), arrP, { format: false, name: 'cfg.fds.ohlc' })
     if (arrI) {
         writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyIndex}.json`), arrI, { format: false, name: 'cfg.fds.ohlc' })
@@ -492,10 +560,11 @@ let buildOhlc = async (cfg, opt = {}) => {
     let prev = readJsonOr(fpMeta, null)
     let changed = !prev || prev.timeLast !== meta.timeLast || prev.nPrice !== meta.nPrice || prev.nIndex !== meta.nIndex || prev.timeFirst !== meta.timeFirst
     writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
+    dropMark(fpMark, 'cfg.fds.meta')
 
     return { ...meta, changed }
 }
 
 
-export { HEADS_PRICE, HEADS_INDEX, readCsvFolder, normalizeExternal, isBarComplete, checkBarGrid, gapsOf, edgesOf }
+export { HEADS_PRICE, HEADS_INDEX, readOhlcOpt, readCsvFolder, normalizeExternal, isBarComplete, checkBarGrid, gapsOf, edgesOf }
 export default buildOhlc

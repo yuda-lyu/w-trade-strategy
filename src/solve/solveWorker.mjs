@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'worker_threads'
-import { prepareSolve, runRound, chkSeed, roundRandomOf } from './solveRound.mjs'
+import { prepareSolve, runRound, readSolveOpt, roundRandomOf } from './solveRound.mjs'
+import errTextOf from '../util/errText.mjs'
 
 
 //求解worker entry: workerData = { cfg(serializableCfg), opt(不含函數), workerId }
@@ -44,13 +45,13 @@ let roundOf = (m) => {
 }
 
 let main = async () => {
-    let seed = chkSeed(opt.seed) //主程序已檢測; 於此再檢(無效即經error回報)
+    let { seed, limits } = readSolveOpt(opt) //主程序已檢測; 於此再檢(無效即經error回報)
     let prep = await prepareSolve(cfg, opt)
     let go0 = waitGo() //先建立等待再回報ready, 主程序之continue/stop不致早於等待而遺失
     parentPort.postMessage({ type: 'ready', workerId, counts: prep.counts, comps: prep.comps, engine: prep.engine })
     let m = await go0 //第1輪亦等主程序放行(主程序於ready後經資源閘才回continue; 已收stop者立即回, 下方迴圈不進入)
     let i = 0
-    let maxRounds = Number.isInteger(opt.maxRoundsPerWorker) && opt.maxRoundsPerWorker > 0 ? opt.maxRoundsPerWorker : 0
+    let maxRounds = limits.maxRoundsPerWorker //0與負值為不限
     //stopped由parentPort之message事件改動(每輪結束await waitGo時有機會處理), eslint看不見故停用該規則
     // eslint-disable-next-line no-unmodified-loop-condition
     while (!stopped) {
@@ -79,5 +80,5 @@ let main = async () => {
 }
 
 main().catch((err) => {
-    parentPort.postMessage({ type: 'error', workerId, err: String((err && err.stack) || err) })
+    parentPort.postMessage({ type: 'error', workerId, err: errTextOf(err) })
 })

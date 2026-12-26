@@ -163,9 +163,9 @@ describe('buildOhlc', function() {
         //溢價指數與價格錯開8小時(格線不同)
         let iShift = b.arrI.map((v) => ({ ...v, time: new Date(Date.parse(`${v.time}Z`) + 8 * 3600 * 1000).toISOString().slice(0, 19) }))
         await rejects('g-ix', { ...b.cfg, source: { price: b.arrP, index: iShift } }, 'invalid index series: must have bar times on the bar grid of the price series (cfg.intervalSec)')
-        //重複之時刻(時差0)
+        //重複之時刻(時差0): 先於格線以各級距共用之訊息拒絕, 指出重複之列
         let pDup = [...b.arrP.slice(0, 3), b.arrP[2], ...b.arrP.slice(3)]
-        await rejects('g-dup', { ...b.cfg, source: { price: pDup, index: b.arrI } }, 'invalid price series: must have bar times spaced by positive multiples of cfg.intervalSec')
+        await rejects('g-dup', { ...b.cfg, source: { price: pDup, index: b.arrI } }, 'invalid price series: must not have duplicate bar times (cfg.source.price[2], cfg.source.price[3])')
     })
 
     it('4hr不核對時刻格線(維持既有行為): timeBegin不在格線上、間距不齊者照常寫出', async function() {

@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'worker_threads'
 import createCore from './sweepSingle_core.mjs'
+import errTextOf from '../util/errText.mjs'
 
 
 //worker entry(parfor協定): workerData為sweepCfgOf之設定, createCore時載入先觸快取(每worker一次)
@@ -15,6 +16,6 @@ parentPort.on('message', async (m) => {
         parentPort.postMessage({ k, r })
     }
     catch (err) {
-        parentPort.postMessage({ k, err: String((err && err.stack) || err) })
+        parentPort.postMessage({ k, err: errTextOf(err) })
     }
 })

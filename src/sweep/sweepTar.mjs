@@ -1,13 +1,16 @@
 import path from 'path'
-import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
-import { MSG_READ_FOLDER, ensureFolder, cleanFolder, writeJson, removeFile, nowIso } from '../util/fsx.mjs'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
+import { ensureFolder, cleanFolder } from '../util/fsx.mjs'
+import { hasMark, putMark, dropMark } from '../util/mark.mjs'
 import { checkBasis, commitBasis } from '../util/basis.mjs'
 import { newHolder, tryAcquire, release } from '../util/fileLock.mjs'
 import codeOf from '../util/errCode.mjs'
+import { canonOf, relationOf } from '../recompute/pathRelation.mjs'
+import { FDS } from '../cfg.mjs'
 
 
-//本檔為普測(sweepSingle、sweepPairs)輸出夾之管理: 口徑檢查、使用中之鎖、未完成標記、清空
+//本檔為普測(sweepSingle、sweepPairs)輸出夾之管理: 與來源夾之關係、口徑檢查、使用中之鎖、未完成標記、清空
 //  鎖檔與標記置於輸出夾之旁(<輸出夾>.lock、<輸出夾>.incomplete): 輸出夾清空時整夾刪除, 且夾內只有策略檔
 
 
@@ -15,9 +18,48 @@ import codeOf from '../util/errCode.mjs'
 let LOCK_RULE = { deadMs: 0, unknownMs: 60000, stepMs: 25 }
 
 
-//fpMarkOf, 輸出夾之未完成標記檔路徑; hasMark, 標記是否存在(讀不到其狀態者throw固定訊息, 不當成沒有)
+//fpMarkOf, 輸出夾之未完成標記檔路徑(存取見util/mark.mjs)
 let fpMarkOf = (fd) => `${fd}.incomplete`
-let hasMark = (fd) => chkFsResult(fsGetEntryKind(fpMarkOf(fd)), MSG_READ_FOLDER) !== 'none'
+
+
+//SOURCES, 普測所讀之資料夾(cfg.fds之鍵)
+let SOURCES = ['raw', 'ohlc', 'param', 'cache', 'meta']
+
+
+/**
+ * 檢查普測之輸出夾不與本次會讀之任何資料夾重疊(先於任何寫檔)：輸出夾會被清空，重疊者即刪掉自己之來源；不清空者(cleanFdOut為false)產物亦會混入來源，同樣拒絕
+ *
+ * 關係以recompute/pathRelation.mjs之relationOf判定(實體位置與本體識別兩法，含相同、上下層、大小寫、目錄連結與尾端分隔)；該函數能分辨相同與上下層，下列第1項所需，故不用只回布林之fsIsPathOverlap
+ * 依序：
+ *   1. cfg.fds內任兩夾為同一夾者throw `invalid cfg.fds.<鍵>: must not be the same folder as cfg.fds.<鍵>`(只用其中一階段者不受影響，故不於normalizeCfg拒)
+ *   2. 輸出夾與cfg.fds之raw、ohlc、param、cache、meta或sources所列之資料夾相同、位於其內或包含之者throw `invalid <nameTar>: must not overlap <名稱>`
+ *   3. sources所列之檔案(isFile為true)位於輸出夾之內者throw，訊息同上
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @param {String} fdTar 輸入輸出資料夾絕對路徑
+ * @param {String} nameTar 輸入訊息所用之輸出資料夾名稱(程式常數)
+ * @param {Array} [sources=[]] 輸入本次另讀之來源陣列[{path,name,isFile}]，預設[]
+ * @returns {undefined} 無回傳；資料夾之實體位置取不到者throw(見canonOf)
+ * @example
+ * need test in nodejs.
+ *
+ * chkTar(cfg, cfg.fds.strategiesP2, 'cfg.fds.strategiesP2', [{ path: cfg.fds.strategiesP1, name: 'cfg.fds.strategiesP1' }])
+ */
+let chkTar = (cfg, fdTar, nameTar, sources = []) => {
+    for (let [i, a] of FDS.entries()) {
+        for (let b of FDS.slice(0, i)) {
+            if (relationOf(cfg.fds[a], cfg.fds[b]) === 'same') {
+                throw new Error(`invalid cfg.fds.${a}: must not be the same folder as cfg.fds.${b}`)
+            }
+        }
+    }
+    for (let { path: p, name, isFile } of [...SOURCES.map((k) => ({ path: cfg.fds[k], name: `cfg.fds.${k}` })), ...sources]) {
+        if (isFile ? isPathInside(canonOf(fdTar), canonOf(p)) : relationOf(fdTar, p) !== null) {
+            throw new Error(`invalid ${nameTar}: must not overlap ${name}`)
+        }
+    }
+}
 
 
 /**
@@ -33,7 +75,7 @@ let hasMark = (fd) => chkFsResult(fsGetEntryKind(fpMarkOf(fd)), MSG_READ_FOLDER)
  * chkSingleComplete(cfg.fds.strategiesP1, 'cfg.fds.strategiesP1')
  */
 let chkSingleComplete = (fd, name) => {
-    if (hasMark(fd)) {
+    if (hasMark(fpMarkOf(fd))) {
         throw new Error(`invalid ${name}: must be a complete output of sweepSingle (the last run did not finish); run sweepSingle again`)
     }
 }
@@ -98,8 +140,8 @@ let makeRunTar = (cfg, stage, { fdTar, nameTar, cleanFdOut }) => {
                 }
                 prepared = true
                 let marker = chkBasis()
-                keepMark = !cleanFdOut && hasMark(fdTar)
-                writeJson(fpMarkOf(fdTar), { stage, at: nowIso() }, { name: nameTar })
+                keepMark = !cleanFdOut && hasMark(fpMarkOf(fdTar))
+                putMark(fpMarkOf(fdTar), { stage }, nameTar)
                 if (cleanFdOut) {
                     cleanFolder(fdTar, nameTar)
                 }
@@ -111,7 +153,7 @@ let makeRunTar = (cfg, stage, { fdTar, nameTar, cleanFdOut }) => {
 
             let r = await fun(prepare)
             if (prepared && !keepMark) {
-                removeFile(fpMarkOf(fdTar), nameTar)
+                dropMark(fpMarkOf(fdTar), nameTar)
             }
             return r
 
@@ -123,5 +165,5 @@ let makeRunTar = (cfg, stage, { fdTar, nameTar, cleanFdOut }) => {
 }
 
 
-export { chkSingleComplete, makeRunTar }
+export { chkTar, chkSingleComplete, makeRunTar }
 export default makeRunTar

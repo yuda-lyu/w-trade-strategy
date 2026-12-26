@@ -27,7 +27,7 @@ import { buildFdTmp, cfgOf, writeCacheStub } from './tools/synthKit.mjs'
 //  sweepSingle: 每因子long/short各選best一檔(0~2檔), 檔名為w-trade-solve雜湊格式, 內容含tid/sid/conds/settings/summary
 //  sweepPairs: 讀P1配對, eqYr>eqYrMin才輸出, dedupOverlap去重
 //  訓練窗紀律: exitCut=訓練期終點+1週期
-//  規則帳本TS-49: 掃描之止盈止損比例與方向限於先觸快取所建者; 未給opt.tpsls取快取之全部比例, 給了而不在快取者、單因子策略之方向或比例不在快取者於清空輸出夾之前拒絕; 比例可含小數, 自策略檔還原為快取之鍵而不取整
+//  規則帳本TS-49: 掃描之止盈止損比例與方向限於先觸快取所建者; 未給opt.tpsls取快取之全部比例, 給了而不在快取者、單因子庫內任一策略之方向或比例不合或不在快取者於清空輸出夾之前拒絕並指明第幾份; 比例可含小數, 自策略檔還原為快取之鍵而不取整
 //  規則帳本TS-50: 工作全部失敗者拋錯且不動既有策略與口徑標記; 部分失敗者照常輸出其餘
 
 
@@ -168,7 +168,7 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
     let o2 = { numTradeFinMin: 3, eqYrMin: -1e9, limit: 4, takeLimit: 1 }
     let unit = { rule: { stepSize: 0.001, minQty: 0.001, minNotional: 5, asOf: '2026-01-01T00:00:00', source: 'test' }, buffer: 0.1, units: 1 }
     let MSG_TPSLS = 'invalid opt.tpsls: must be percentages built by buildCache with opt.tps'
-    let msgF1 = (name) => `invalid ${name}: must hold strategies whose mode and rTakeProfit are built by buildCache with opt.modes and opt.tps`
+    let msgF1 = (name, i) => `invalid ${name}[${i}]: must have mode and rTakeProfit built by buildCache with opt.modes and opt.tps`
     let msgCache = (name) => `invalid ${name}: must be a cache file written by buildCache`
 
     before(async function() {
@@ -302,20 +302,24 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
         assert.ok(stOf(fdOut).every((s) => keys.includes(`${s.mode}_${Math.round(s.settings.rTakeProfit * 1e6) / 1e4}`)))
     })
 
-    it('readF1Factors: 比例取快取內相符者(容許除以100再乘回之浮點差), 沒有相符者為null而不取鄰近值', function() {
+    it('readF1Factors: 比例取快取內相符者(容許除以100再乘回之浮點差), 沒有相符者拒絕並指明第幾份而不取鄰近值', function() {
         let d = path.resolve(fd, 'f1')
         fs.mkdirSync(d)
+        let modes = ['long', 'short']
         let tps = [0.5, 4, 4.1, 4.5, 5, 5.7, 7, 28.999]
         tps.forEach((tp, i) => fs.writeFileSync(path.join(d, `s${i}.json`), JSON.stringify({ mode: 'long', conds: [{ key: `k${i}`, sym: '>', th: i }], settings: { rTakeProfit: tp / 100 }, summary: {} }), 'utf8'))
         assert.ok(tps.some((tp) => tp / 100 * 100 !== tp), '前提: 含乘回後與原值不等者')
-        assert.deepStrictEqual(readF1Factors(d, tps).map((f) => [f.key, f.tpsl]).sort((a, b) => (a[0] < b[0] ? -1 : 1)), tps.map((tp, i) => [`k${i}`, tp]))
-        assert.deepStrictEqual(readF1Factors(d, [5, 4.4999, 7.0001]).map((f) => [f.key, f.tpsl]).sort((a, b) => (a[0] < b[0] ? -1 : 1)), tps.map((tp, i) => [`k${i}`, tp === 5 ? 5 : null]))
+        assert.deepStrictEqual(readF1Factors(d, { tps, modes }).map((f) => [f.key, f.tpsl]).sort((a, b) => (a[0] < b[0] ? -1 : 1)), tps.map((tp, i) => [`k${i}`, tp]))
+        for (let [i, tp] of tps.entries()) { //缺一個比例而有極相近者: 該份被拒
+            assert.throws(() => readF1Factors(d, { tps: tps.map((v) => (v === tp ? tp * 1.0001 : v)), modes }), (e) => e.message === msgF1('fdF1', i), String(tp))
+        }
+        assert.throws(() => readF1Factors(d, { tps, modes: ['short'] }), (e) => e.message === msgF1('fdF1', 0))
         //策略檔內為十進位直寫之值(0.041)而非相除之結果(4.1/100), 兩者差1個最小位
         assert.ok(4.1 / 100 !== 0.041, '前提: 兩者不相等')
         let d2 = path.resolve(fd, 'f1b')
         fs.mkdirSync(d2)
         fs.writeFileSync(path.join(d2, 's.json'), JSON.stringify({ mode: 'long', conds: [{ key: 'k', sym: '>', th: 1 }], settings: { rTakeProfit: 0.041 }, summary: {} }), 'utf8')
-        assert.deepStrictEqual(readF1Factors(d2, tps).map((f) => f.tpsl), [4.1])
+        assert.deepStrictEqual(readF1Factors(d2, { tps, modes }).map((f) => f.tpsl), [4.1])
     })
 
     it('快取只建單一方向: 兩種普測只掃描該方向, 無任何工作失敗', async function() {
@@ -333,25 +337,31 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
         }
     })
 
-    it('單因子策略之方向或比例不在快取者: sweepPairs於清空輸出夾之前以固定訊息拒絕(訊息為所用之來源名稱), 整個工作根不變; 只檢查所取用者', async function() {
+    it('單因子策略之方向或比例不在快取者: sweepPairs於清空輸出夾之前以固定訊息拒絕(訊息為所用之來源名稱與第幾份), 整個工作根不變; 每一份皆檢查, 不因limit而略過', async function() {
+        //idxOf, 不在快取者中最先之一份(依列舉次序)
+        let idxOf = (cx, { tps = [4, 5, 6, 7, 8, 9, 10], modes = ['long', 'short'] }) => fs.readdirSync(cx.fds.strategiesP1).filter((f) => f.endsWith('.json')).findIndex((f) => {
+            let s = JSON.parse(fs.readFileSync(path.resolve(cx.fds.strategiesP1, f), 'utf8'))
+            return !modes.includes(s.mode) || !tps.some((tp) => Math.abs(tp / 100 - s.settings.rTakeProfit) < 1e-12)
+        })
         for (let co of [{ tps: [5, 7] }, { modes: ['long'] }, { tps: [4.5, 6.5] }]) {
             let cx = await cloneOf(co) //單因子策略為基準工作根以4~10、兩個方向產出者
             let s0 = snap(cx.root)
-            let { err } = await run(() => sweepPairs(cx, o2))
-            assert.strictEqual(err && err.message, msgF1('cfg.fds.strategiesP1'), JSON.stringify(co))
+            let i = idxOf(cx, co)
+            assert.ok(i >= 0, '前提: 有不在快取者')
+            for (let limit of [0, 1]) {
+                let { err } = await run(() => sweepPairs(cx, { ...o2, limit }))
+                assert.strictEqual(err && err.message, msgF1('cfg.fds.strategiesP1', i), JSON.stringify(co))
+            }
             let fdF1 = path.resolve(fd, `f1c${k}`)
             fs.cpSync(cx.fds.strategiesP1, fdF1, { recursive: true })
-            assert.strictEqual((await run(() => sweepPairs(cx, { ...o2, fdF1 }))).err.message, msgF1('opt.fdF1'))
+            assert.strictEqual((await run(() => sweepPairs(cx, { ...o2, fdF1 }))).err.message, msgF1('opt.fdF1', i))
             assert.deepStrictEqual(snap(cx.root), s0, JSON.stringify(co))
         }
-        //每方向只取一個而該二者皆在快取: 其餘不在快取者未取用, 不影響
+        //單因子庫內只留在快取者: 照常
         let cx = await cloneOf()
-        let first = ['long', 'short'].map((mode) => readF1Factors(cx.fds.strategiesP1, [4, 5, 6, 7, 8, 9, 10]).find((f) => f.mode === mode).tpsl)
-        let rest = readF1Factors(cx.fds.strategiesP1, [4, 5, 6, 7, 8, 9, 10]).filter((f) => !first.includes(f.tpsl))
-        assert.ok(rest.length > 0, '前提: 另有不在快取者')
-        await buildCache(cx, { tps: [...new Set(first)] })
+        let tps = [...new Set(readF1Factors(cx.fds.strategiesP1, { tps: [4, 5, 6, 7, 8, 9, 10], modes: ['long', 'short'] }).map((f) => f.tpsl))]
+        await buildCache(cx, { tps })
         assert.strictEqual((await run(() => sweepPairs(cx, { ...o2, limit: 1 }))).err, null)
-        assert.strictEqual((await run(() => sweepPairs(cx, { ...o2, limit: 0 }))).err.message, msgF1('cfg.fds.strategiesP1'))
     })
 
     it('先觸快取檔之內容不是buildCache所寫者: 於清空輸出夾之前以固定訊息拒絕(訊息為所用之來源名稱, 不含路徑)', async function() {
@@ -468,22 +478,22 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
         assert.strictEqual((await run(() => sweepSingle(cx, null))).err, null) //全程以預設執行(不於讀取其餘選項時TypeError)
     })
 
-    //withHook, 於fn執行期間首次列舉fdHook之時(已過開跑前之檢核、尚未起worker)執行act一次
-    let withHook = async (fdHook, act, fn) => {
-        let rd = fs.readdirSync
+    //withHook, 於fn執行期間首次讀取建快取之紀錄之時(已讀快取檔並取其雜湊、尚未起worker)執行act一次
+    let withHook = async (fpHook, act, fn) => {
+        let rf = fs.readFileSync
         let done = false
-        fs.readdirSync = (p, ...x) => {
-            if (!done && path.resolve(String(p)) === fdHook) {
+        fs.readFileSync = (p, ...x) => {
+            if (!done && typeof p === 'string' && path.resolve(p) === fpHook) {
                 done = true
                 act()
             }
-            return rd.call(fs, p, ...x)
+            return rf.call(fs, p, ...x)
         }
         try {
             return await run(fn)
         }
         finally {
-            fs.readdirSync = rd
+            fs.readFileSync = rf
             assert.ok(done, '前提: 已於準備期間執行')
         }
     }
@@ -498,7 +508,7 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
             let other = JSON.stringify({ meta: { ...d.meta, tps: [5] }, bars: d.bars }) //本身亦為有效之快取
             let flip = JSON.stringify(d).replace(/"win":1,/, '"win":0,') //位元組數相同而內容不同
             assert.strictEqual(Buffer.byteLength(flip), raw.length)
-            let fdHook = name === 'sweepPairs' ? cx.fds.strategiesP1 : cx.fds.param
+            let fpHook = path.resolve(cx.fds.meta, 'cache.json')
             let s0 = snap(cx.fds[key])
             assert.ok(Object.keys(s0).length > 0, '前提: 既有策略')
             for (let [label, act] of [
@@ -508,13 +518,13 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
                 ['移除', () => fs.rmSync(fp)],
             ]) {
                 for (let takeLimit of [1, 2]) {
-                    let { err } = await withHook(fdHook, act, () => sweep(cx, { ...o, takeLimit }))
+                    let { err } = await withHook(fpHook, act, () => sweep(cx, { ...o, takeLimit }))
                     assert.strictEqual(err && err.message, MSG, `${name} ${label}`)
                     assert.deepStrictEqual(snap(cx.fds[key]), s0, `${name} ${label}`)
                     fs.writeFileSync(fp, raw)
                 }
             }
-            let { r, err, nFail } = await withHook(fdHook, () => fs.utimesSync(fp, 1, 1), () => sweep(cx, o))
+            let { r, err, nFail } = await withHook(fpHook, () => fs.utimesSync(fp, 1, 1), () => sweep(cx, o))
             assert.deepStrictEqual([err, nFail], [null, 0], name)
             assert.ok(r.nOut > 0)
         }
@@ -591,7 +601,17 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
         for (let v of [0, -0.5, -1, '0', '-1', '', 'x', null, undefined, NaN, Infinity, true, [5], {}]) {
             assert.strictEqual(isTp(v), false, String(v))
         }
+        //極小值除以100後為0者(TY8): 止盈止損比例為0, 視為無效; 除後仍大於0者有效
+        assert.ok(Number.MIN_VALUE / 100 === 0 && 1e-320 / 100 > 0, '前提')
+        assert.deepStrictEqual([Number.MIN_VALUE, String(Number.MIN_VALUE), 1e-320].map((v) => isTp(v)), [false, false, true])
     })
+
+    //putCache, 改寫快取檔並使建快取之紀錄之雜湊與其相符(紀錄與快取檔不符者於開跑前即拒, 另有案)
+    let putCache = (cx, text) => {
+        fs.writeFileSync(fpCacheOf(cx), text, 'utf8')
+        let fpMeta = path.resolve(cx.fds.meta, 'cache.json')
+        fs.writeFileSync(fpMeta, JSON.stringify({ ...JSON.parse(fs.readFileSync(fpMeta, 'utf8')), hashCache: sha256Of(fs.readFileSync(fpCacheOf(cx))) }), 'utf8')
+    }
 
     //breakBars, 令快取前n根K線之收盤價無效: 有基礎單位者由收盤價取每單名義即拋錯, 故進場含該等K線之工作失敗
     let breakBars = (cx, n) => {
@@ -599,7 +619,7 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
         Object.keys(o.bars).sort().slice(0, n).forEach((t) => {
             o.bars[t].close = -1
         })
-        fs.writeFileSync(fpCacheOf(cx), JSON.stringify(o), 'utf8')
+        putCache(cx, JSON.stringify(o))
     }
 
     it('工作全部失敗: 兩種普測皆以固定訊息拋錯(第一個失敗之原因於err.cause), 既有策略逐位元組不變且不寫口徑標記; 排除後照常', async function() {
@@ -619,11 +639,12 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
                 assert.ok(err instanceof Error, name)
                 assert.strictEqual(err.message, `can not run ${name}: every job failed`)
                 assert.ok(typeof err.cause === 'string' && err.cause.includes('invalid price'), String(err.cause))
+                assert.ok(!err.cause.includes('\n') && !/^Error/.test(err.cause), '原因只含訊息, 不含呼叫堆疊(TS-60)')
                 assert.ok(nFail > 0 && !err.message.includes(fd))
                 assert.deepStrictEqual(snap(cx.root), s0, name)
                 await run(() => sweep(cx, { ...opt, cleanFdOut: false }))
                 assert.deepStrictEqual(snap(cx.root), s0, name)
-                fs.writeFileSync(fpCacheOf(cx), raw, 'utf8')
+                putCache(cx, raw)
                 let ok = await run(() => sweep(cx, opt))
                 assert.deepStrictEqual([ok.err, ok.nFail], [null, 0])
                 assert.ok(ok.r.nOut > 0)
@@ -661,7 +682,7 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
         Object.keys(o.bars).sort().forEach((t, i) => {
             o.bars[t].close = i < 30 ? -1 : 1e-300 //前者之因子於前30根內進場, 後者於其後, 兩種收盤價之錯誤訊息不同
         })
-        fs.writeFileSync(fpCacheOf(cx), JSON.stringify(o), 'utf8')
+        putCache(cx, JSON.stringify(o))
         let ks = ['rsi_12hr', 'rsi_7day'].map((v) => `price_ohlc_none_RSI_${v}`)
         let causeOf = async (keys) => (await run(() => sweepSingle(cx, { numTradeFinMin: 3, takeLimit: 1, filterKeys: () => keys }))).err.cause.split('\n')[0]
         let [a, b] = [await causeOf([ks[0]]), await causeOf([ks[1]])]

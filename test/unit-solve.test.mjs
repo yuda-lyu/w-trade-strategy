@@ -4,8 +4,8 @@ import path from 'path'
 import { syncBuiltinESMExports } from 'module'
 import createPipeline from '../src/createPipeline.mjs'
 import wt, { Worker } from 'worker_threads'
-import { EVENT_KEYS, SOLVE_OPT_KEYS, createSolver } from '../src/solve/solve.mjs'
-import { COMPS_ALL, classifyKeys, allowedComps, parseComps, prepareSolve } from '../src/solve/solveRound.mjs'
+import { SOLVE_OPT_KEYS, createSolver } from '../src/solve/solve.mjs'
+import { COMPS_ALL, EVENT_KEYS, classifyKeys, allowedComps, parseComps, prepareSolve } from '../src/solve/solveRound.mjs'
 import { isKeyCloseOnly, filterKeysCloseOnly, compsCloseOnly } from '../src/params/keysCloseOnly.mjs'
 import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
 import { untilOne, quickDetOf } from './tools/solveDet.mjs'
@@ -301,7 +301,7 @@ describe('solve', function() {
         assert.ok(rU.nStrategies >= 1)
         assert.deepStrictEqual(rU.errors, [])
         //函數選項
-        await assert.rejects(pl.solve({ ...quick, fdStrategies, workers: 1, maxRounds: 1, funFilterKeysNorm: (ks) => ks }), /不可為函數/)
+        assert.throws(() => pl.createSolver({ ...quick, fdStrategies, workers: 1, maxRounds: 1, funFilterKeysNorm: (ks) => ks }), /不可為函數/)
         //不認得之鍵
         assert.throws(() => pl.createSolver({ ...quick, maxRound: 1 }), /不認得之鍵\[maxRound\]/)
         //stop()
@@ -486,7 +486,7 @@ describe('solve', function() {
                     reject1()
                     await new Promise((resolve) => setImmediate(resolve))
                 }
-                assert.deepStrictEqual(r.sv.status().errors.map((s) => s.split('\n')[0]), ['Error: gate boom'], when)
+                assert.deepStrictEqual(r.sv.status().errors, ['gate boom'], when) //TS-60 只記訊息, 不含呼叫堆疊
                 assert.strictEqual(r.nAfter(), 0, when)
             }
         })
@@ -577,7 +577,7 @@ describe('solve', function() {
             assert.deepStrictEqual(r3.uncaught, [])
             assert.strictEqual(r3.err, r3.boom)
             assert.strictEqual(r3.nAfter(), 0)
-            assert.deepStrictEqual(r3.sv.status().errors.map((s) => s.split('\n')[0]), ['Error: thread boom', 'Error: thread boom 2'])
+            assert.deepStrictEqual(r3.sv.status().errors, ['thread boom', 'thread boom 2'])
         })
 
     })
@@ -930,7 +930,7 @@ describe('solve', function() {
                     assert.strictEqual(JSON.stringify(r), s0, `workers ${workers}`)
                     assert.deepStrictEqual(evs.map((ev) => ev.errors), Array(n).fill([]), `workers ${workers}`) //交給閘之狀態亦為當下之值
                     assert.strictEqual(rec.count('error'), 0, `workers ${workers}`)
-                    assert.deepStrictEqual(sv.status().errors.map((s) => s.split('\n')[0]), Array(n).fill('Error: late boom'), `workers ${workers}`) //前提: 閘確已拋錯而被接住
+                    assert.deepStrictEqual(sv.status().errors, Array(n).fill('late boom'), `workers ${workers}`) //前提: 閘確已拋錯而被接住
                 }
                 finally {
                     free()

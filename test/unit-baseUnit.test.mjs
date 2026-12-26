@@ -93,11 +93,14 @@ describe('基礎單位(settings.unit)', function() {
 
     describe('設定', function() {
 
-        it('B1 normalizeUnit: 補齊buffer與units, 其他欄原樣複製, 不改呼叫端物件', function() {
-            let inp = { rule: { ...ruleT, note: 'x' }, extra: 1 }
+        it('B1 normalizeUnit: 補齊buffer與units, rule內之其他欄原樣複製, 不改呼叫端物件; rule、buffer、units以外之鍵(如打錯之buffer)拒絕', function() {
+            let inp = { rule: { ...ruleT, note: 'x' } }
             let u = normalizeUnit(inp)
-            assert.deepStrictEqual(u, { rule: { ...ruleT, note: 'x' }, extra: 1, buffer: 0.1, units: 1 }) //B1 補齊
-            assert.deepStrictEqual(inp, { rule: { ...ruleT, note: 'x' }, extra: 1 }) //B1 不改呼叫端
+            assert.deepStrictEqual(u, { rule: { ...ruleT, note: 'x' }, buffer: 0.1, units: 1 }) //B1 補齊
+            assert.deepStrictEqual(inp, { rule: { ...ruleT, note: 'x' } }) //B1 不改呼叫端
+            for (let ext of [{ extra: 1 }, { bufer: 0.2 }, { unit: 2 }]) { //TS-58: 打錯者不得改用預設之緩衝與單位數
+                assert.throws(() => normalizeUnit({ rule: ruleT, ...ext }), { message: 'invalid unit: must only have keys rule, buffer, units' })
+            }
             u.rule.minNotional = 99
             assert.strictEqual(inp.rule.minNotional, 20) //B1 為副本
             assert.deepStrictEqual(normalizeUnit({ rule: ruleT, buffer: 0.25, units: 3 }), { rule: ruleT, buffer: 0.25, units: 3 })

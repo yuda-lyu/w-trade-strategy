@@ -15,6 +15,7 @@ import calcFitness from 'w-trade-solve/src/calcFitness.mjs'
 import genStrategyFileName from 'w-trade-solve/src/genStrategyFileName.mjs'
 import p2r from 'w-trade-solve/src/p2r.mjs'
 import { toNumericUnit } from '../cfg.mjs'
+import errTextOf from '../util/errText.mjs'
 import { makeOtt } from '../util/ott.mjs'
 import sha256Of from '../util/sha256.mjs'
 
@@ -223,7 +224,7 @@ let createCore = (init, deps = {}) => {
             return r
         }
         catch (err) {
-            return { fn, status: 'error', detail: String((err && err.message) || err) }
+            return { fn, status: 'error', detail: errTextOf(err) }
         }
     }
 

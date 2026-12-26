@@ -39,14 +39,14 @@ let isMode = (v) => MODES.includes(v)
  *
  * @function
  * @param {*} v 輸入欲判定之值
- * @returns {Boolean} 回傳是否為正數(數字或數字字串)布林值
+ * @returns {Boolean} 回傳是否為正數(數字或數字字串)且除以100後仍大於0(比例以tp/100計，極小者為0而恆觸發)布林值
  * @example
  *
- * console.log(isTp(4.5), isTp('5'), isTp(0), isTp(null))
- * // => true true false false
+ * console.log(isTp(4.5), isTp('5'), isTp(0), isTp(5e-324), isTp(null))
+ * // => true true false false false
  *
  */
-let isTp = (v) => isenum(v, { gt: 0 })
+let isTp = (v) => isenum(v, { gt: 0 }) && cdbl(v) / 100 > 0
 
 
 /**

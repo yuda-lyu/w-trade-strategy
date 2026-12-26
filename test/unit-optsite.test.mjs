@@ -14,7 +14,7 @@ import * as fetchMod from '../src/data/fetchBinance.mjs'
 import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
 
 
-//規格來源: 輸入參數之檢測機制K3(給了而無效之一般鍵視為未給取預設)、K3例外(決定資料口徑之鍵給了而無效即拋錯)、K4(檢測之值即使用之值: 數字字串轉為數值)、K9/V20(訊息不含輸入值)、V19(`invalid <名稱>: must <說明>`)、V4(opt為一般物件、只讀自有屬性)、§19(Infinity非有效數值)
+//規格來源: 輸入參數之檢測機制使用者直接給之選項給了而無效一律於任何讀寫之前拋錯(TS-44: 沒有例外站點)、K4(檢測之值即使用之值: 數字字串轉為數值)、K9/V20(訊息不含輸入值)、V19(`invalid <名稱>: must <說明>`)、V4(opt為一般物件、只讀自有屬性)、§19(Infinity非有效數值)
 //  規則帳本TS-44(opt與cfg之逐鍵檢測): cfg須為一般物件與決定資料口徑之鍵嚴格、訊息不回顯輸入值、外部數據與csv之欄位以isenum判定與副檔名不分大小寫、fetchBinance之timeBudget與timeGrace、solve之workers與max*與th*與comps與oml、普測之數值選項與eqYrOf
 //  取值函數(timeOptsOf、limitsOf、thOptsOf、sweepNumOptsOf)以命名空間匯入(修前不存在者為undefined, 各案各自轉紅, 不使整檔載入失敗)
 
@@ -22,6 +22,16 @@ import { buildFdTmp, cfgOf } from './tools/synthKit.mjs'
 let fdTmp = buildFdTmp('optsite')
 let PROBE = 'zz-probe-7q9'
 let base = () => ({ root: path.resolve(fdTmp, 'cfg-root'), name: 'ETH', symbol: 'ETHUSDT', interval: '4hr' })
+//msgOf, 執行並取其拋錯之訊息(不拋者為null)
+let msgOf = (f) => {
+    try {
+        f()
+    }
+    catch (err) {
+        return err.message
+    }
+    return null
+}
 let noEcho = (e, ...vs) => vs.every((v) => !e.message.includes(String(v)))
 
 
@@ -122,7 +132,7 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
             assert.deepStrictEqual(arr.map((v) => v.Close), [104, 204, 304])
         })
 
-        it('TS-44 readCsvFolder: 欄位值為isnum收而非有限十進位數值者(Infinity、0x10、1e400)即throw固定訊息(不含欄位值); 空格與一般小數照收', async function() {
+        it('TS-44 readCsvFolder: 欄位值為isnum收而非有限十進位數值者(Infinity、0x10、1e400)與空格即throw固定訊息(指出列號與檔名, 不含欄位值); 一般小數照收', async function() {
             let fd = path.resolve(fdTmp, 'csv-bad')
             let one = async (cell) => {
                 fs.rmSync(fd, { recursive: true, force: true })
@@ -130,75 +140,87 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
                 fs.writeFileSync(path.resolve(fd, '20230101.csv'), `2023-01-01T00:00:00,101,102,103,${cell}\n`, 'utf8')
                 return readCsvFolder(fd, HEADS_INDEX)
             }
-            for (let cell of ['Infinity', '0x10', '1e400']) {
-                await assert.rejects(one(cell), (e) => e.message === 'invalid csv.Close: must be a finite decimal number' && noEcho(e, cell), cell)
+            for (let cell of ['Infinity', '0x10', '1e400', '', '  ']) { //空格(TS-58): 原本以空字串寫入序列
+                await assert.rejects(one(cell), (e) => e.message === 'invalid csv.Close: must be a finite decimal number (line 1 of 20230101.csv)', cell)
             }
             let ok = await one(' 12.5 ')
             assert.strictEqual(ok[0].Close, 12.5)
-            let empty = await one('')
-            assert.strictEqual(empty.length, 1) //空格不屬本檢測(維持原行為)
         })
     })
 
     describe('fetchBinance(TS-44)', function() {
 
-        it('TS-44 timeOptsOf: timeBudget、timeGrace為0至2147483647之整數(含數字字串, 轉為數值); 無效(Infinity、\'Infinity\'、\'0x10\'、小數、負值、超界、非數值)視為未給而不含該鍵', function() {
+        it('TS-44 timeOptsOf: timeBudget、timeGrace為0至2147483647之整數(含數字字串, 轉為數值), 未給者不含該鍵; 無效(Infinity、\'Infinity\'、\'0x10\'、小數、負值、超界、非數值)拒絕(原本視為未給)', function() {
             let f = fetchMod.timeOptsOf
             assert.strictEqual(typeof f, 'function')
             assert.deepStrictEqual(f({}), {})
             assert.deepStrictEqual(f(null), {})
+            assert.deepStrictEqual(f({ timeBudget: null, timeGrace: undefined }), {})
             assert.deepStrictEqual(f({ timeBudget: '5000', timeGrace: 0 }), { timeBudget: 5000, timeGrace: 0 })
             assert.deepStrictEqual(f({ timeBudget: 2147483647 }), { timeBudget: 2147483647 })
-            for (let v of [Infinity, 'Infinity', '0x10', 1.5, -1, 2147483648, NaN, 'abc', '', true, [], {}, null, undefined]) {
-                assert.deepStrictEqual(f({ timeBudget: v, timeGrace: v }), {}, String(v))
+            for (let k of ['timeBudget', 'timeGrace']) {
+                for (let v of [Infinity, 'Infinity', '0x10', 1.5, -1, 2147483648, NaN, 'abc', '', true, [], {}]) {
+                    assert.strictEqual(msgOf(() => f({ timeBudget: 1, timeGrace: 1, [k]: v })), `invalid opt.${k}: must be an integer number of milliseconds from 0 to 2147483647`, `${k} ${String(v)}`)
+                }
             }
-            //各鍵獨立: 一鍵無效不影響另一鍵
-            assert.deepStrictEqual(f({ timeBudget: Infinity, timeGrace: '7' }), { timeGrace: 7 })
+            assert.strictEqual(msgOf(() => f({ timeGrace: -1 }, 'opt.fetchOpt')), 'invalid opt.fetchOpt.timeGrace: must be an integer number of milliseconds from 0 to 2147483647')
         })
     })
 
     describe('solve(TS-44)', function() {
 
-        it('TS-44 limitsOf: workers為非負整數、maxStrategies/maxRounds/maxTimeMs為有限數值(數字字串轉為數值); 無效取0(不設該條件; 原本isnum收Infinity與\'0x10\'並以原值比較)', function() {
-            let f = solveMod.limitsOf
+        it('TS-44 limitsOf: workers為非負整數、maxStrategies/maxRounds/maxTimeMs為有限數值、maxRoundsPerWorker為整數(數字字串轉為數值); 未給為0; 無效拒絕(原本視為未給而求解不停止)', function() {
+            let f = roundMod.limitsOf
             assert.strictEqual(typeof f, 'function')
-            assert.deepStrictEqual(f({}), { workers: 0, maxStrategies: 0, maxRounds: 0, maxTimeMs: 0 })
-            assert.deepStrictEqual(f({ workers: '2', maxStrategies: '30', maxRounds: 7, maxTimeMs: '1.5' }), { workers: 2, maxStrategies: 30, maxRounds: 7, maxTimeMs: 1.5 })
-            assert.deepStrictEqual(f({ maxStrategies: -3, maxRounds: 0 }), { workers: 0, maxStrategies: -3, maxRounds: 0, maxTimeMs: 0 })
+            let D = { workers: 0, maxStrategies: 0, maxRounds: 0, maxTimeMs: 0, maxRoundsPerWorker: 0 }
+            assert.deepStrictEqual(f({}), D)
+            assert.deepStrictEqual(f(null), D)
+            assert.deepStrictEqual(f({ workers: null, maxRounds: undefined }), D)
+            assert.deepStrictEqual(f({ workers: '2', maxStrategies: '30', maxRounds: 7, maxTimeMs: '1.5', maxRoundsPerWorker: '4' }), { workers: 2, maxStrategies: 30, maxRounds: 7, maxTimeMs: 1.5, maxRoundsPerWorker: 4 })
+            assert.deepStrictEqual(f({ maxStrategies: -3, maxRounds: 0, maxRoundsPerWorker: -1 }), { ...D, maxStrategies: -3, maxRoundsPerWorker: -1 }) //0與負值為不設該條件
             for (let v of [1.5, -1, Infinity, 'abc', '0x10', true, [], {}]) {
-                assert.strictEqual(f({ workers: v }).workers, 0, `workers ${String(v)}`)
+                assert.strictEqual(msgOf(() => f({ workers: v })), 'invalid opt.workers: must be a non-negative integer', `workers ${String(v)}`)
             }
             for (let k of ['maxStrategies', 'maxRounds', 'maxTimeMs']) {
                 for (let v of [Infinity, -Infinity, 'Infinity', '0x10', '1e400', NaN, 'abc', '', true, [], {}]) {
-                    assert.strictEqual(f({ [k]: v })[k], 0, `${k} ${String(v)}`)
+                    assert.strictEqual(msgOf(() => f({ [k]: v })), `invalid opt.${k}: must be a finite number`, `${k} ${String(v)}`)
                 }
             }
-            assert.deepStrictEqual(f(null), { workers: 0, maxStrategies: 0, maxRounds: 0, maxTimeMs: 0 })
+            for (let v of [1.5, Infinity, NaN, 'abc', '', true, []]) {
+                assert.strictEqual(msgOf(() => f({ maxRoundsPerWorker: v })), 'invalid opt.maxRoundsPerWorker: must be an integer', String(v))
+            }
         })
 
-        it('TS-44 接線: createSolver之opt須為一般物件(null、陣列、Date、類別實例皆拒); workers經limitsOf(status().workers為檢測後之值)', function() {
+        it('TS-44 接線: createSolver之opt須為一般物件(陣列、Date、數字、類別實例皆拒, null同未給); workers經limitsOf(status().workers為檢測後之值); 無效者先於建立策略庫資料夾', function() {
             let c = normalizeCfg({ ...base(), root: path.resolve(fdTmp, 'sv-root') })
             class O {}
-            for (let v of [null, [], new Date(), 5, new O()]) {
-                assert.throws(() => solveMod.createSolver(c, v), (e) => e.message === 'invalid opt', String(v))
+            for (let v of [[], new Date(), 5, new O()]) {
+                assert.strictEqual(msgOf(() => solveMod.createSolver(c, v)), 'invalid opt: must be a readable object', String(v))
             }
-            let w = (v) => solveMod.createSolver(c, { workers: v, fdStrategies: path.resolve(fdTmp, 'sv-str') }).status().workers
-            assert.deepStrictEqual([w('2'), w(0), w(1.5), w(-1), w(Infinity), w('0x10'), w(true)], [2, 0, 0, 0, 0, 0, 0])
+            let fdStrategies = path.resolve(fdTmp, 'sv-str')
+            assert.strictEqual(msgOf(() => solveMod.createSolver(c, { workers: 1.5, fdStrategies })), 'invalid opt.workers: must be a non-negative integer')
+            assert.strictEqual(fs.existsSync(fdStrategies), false)
+            assert.strictEqual(fs.existsSync(c.root), false)
+            let w = (v) => solveMod.createSolver(c, { workers: v, fdStrategies }).status().workers
+            assert.deepStrictEqual([w('2'), w(0), w(null)], [2, 0, 0])
+            assert.strictEqual(solveMod.createSolver(c, null).status().state, 'idle')
         })
 
-        it('TS-44 thOptsOf: 存檔門檻為有限數值(數字字串轉為數值); 無效不轉傳; thEqYr為別名且兩者皆給時以thEqYr為準', function() {
+        it('TS-44 thOptsOf: 存檔門檻為有限數值(數字字串轉為數值); 未給不轉傳; 無效拒絕(原本視為未給而以預設門檻存檔); thEqYr為別名且兩者皆給時以thEqYr為準', function() {
             let f = roundMod.thOptsOf
             assert.strictEqual(typeof f, 'function')
             assert.deepStrictEqual(f({}), {})
+            assert.deepStrictEqual(f(null), {})
+            assert.deepStrictEqual(f({ thNumTrade: null, thRWin: undefined, thEqYr: null }), {})
             assert.deepStrictEqual(f({ thNumTrade: '5', thRWin: 0.6, thREquivalentCumuProfitOrLossFinalNormYear: '0.2' }), { thNumTrade: 5, thRWin: 0.6, thREquivalentCumuProfitOrLossFinalNormYear: 0.2 })
             assert.deepStrictEqual(f({ thEqYr: 0.1 }), { thREquivalentCumuProfitOrLossFinalNormYear: 0.1 })
             assert.deepStrictEqual(f({ thREquivalentCumuProfitOrLossFinalNormYear: 0.2, thEqYr: 0.1 }), { thREquivalentCumuProfitOrLossFinalNormYear: 0.1 })
-            for (let v of [Infinity, -Infinity, 'Infinity', '0x10', '1e400', NaN, 'abc', '', true, [], {}, null]) {
-                assert.deepStrictEqual(f({ thNumTrade: v, thRWin: v, thREquivalentCumuProfitOrLossFinalNormYear: v, thEqYr: v }), {}, String(v))
+            assert.deepStrictEqual(f({ thNumTrade: 0, thRWin: 0, thEqYr: -1 }), { thNumTrade: 0, thRWin: 0, thREquivalentCumuProfitOrLossFinalNormYear: -1 })
+            for (let k of ['thNumTrade', 'thRWin', 'thREquivalentCumuProfitOrLossFinalNormYear', 'thEqYr']) {
+                for (let v of [Infinity, -Infinity, 'Infinity', '0x10', '1e400', NaN, 'abc', '', true, [], {}]) {
+                    assert.strictEqual(msgOf(() => f({ thREquivalentCumuProfitOrLossFinalNormYear: 0.2, [k]: v })), `invalid opt.${k}: must be a finite number`, `${k} ${String(v)}`)
+                }
             }
-            //thEqYr無效時不蓋過有效之原名
-            assert.deepStrictEqual(f({ thREquivalentCumuProfitOrLossFinalNormYear: 0.2, thEqYr: '0x10' }), { thREquivalentCumuProfitOrLossFinalNormYear: 0.2 })
-            assert.deepStrictEqual(f(null), {})
         })
 
         it('TS-44 parseComps: 三項各為非負整數(含整數字串); 空項、0x、小數、負數、項數不為3、非字串皆拒(固定訊息)', function() {
@@ -210,7 +232,7 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
             }
         })
 
-        it('TS-44 omlOf/chkOml: oml須為一般物件才檢查與攤平(陣列、Date、Map、類別實例視為未給, 檢查與攤平同一判準)', function() {
+        it('TS-44 omlOf/chkOml: oml須為一般物件(陣列、Date、Map、類別實例、原始值皆拒; 原本視為未給而以預設之演算法設定求解), 檢查與攤平同一判準', function() {
             let f = roundMod.omlOf
             assert.strictEqual(typeof f, 'function')
             class K {
@@ -218,13 +240,18 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
                     this.thsCond = [1]
                 }
             }
-            for (let v of [null, undefined, [], new Date(), new Map(), new K(), 5, 'x']) {
+            for (let v of [null, undefined]) {
                 assert.strictEqual(f({ oml: v }), null, String(v))
-                assert.doesNotThrow(() => roundMod.chkOml({ oml: v }), String(v)) //修前類別實例仍被檢查而拋
+                assert.strictEqual(msgOf(() => roundMod.chkOml({ oml: v })), null, String(v))
+            }
+            for (let v of [[], new Date(), new Map(), new K(), 5, 'x', false]) {
+                for (let g of [f, roundMod.chkOml, roundMod.readSolveOpt]) {
+                    assert.strictEqual(msgOf(() => g({ oml: v })), 'invalid opt.oml: must be an object', String(v))
+                }
             }
             let o = { Np: 6 }
             assert.strictEqual(f({ oml: o }), o)
-            assert.throws(() => roundMod.chkOml({ oml: { thsCond: [1] } }), (e) => e.message === 'invalid opt.oml.thsCond: must be given as opt.thsCond')
+            assert.strictEqual(msgOf(() => roundMod.chkOml({ oml: { thsCond: [1] } })), 'invalid opt.oml.thsCond: must be given as opt.thsCond')
         })
     })
 
@@ -243,68 +270,44 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
             assert.strictEqual(common.eqYrOf(null), null)
         })
 
-        it('TS-44 sweepNumOptsOf: 預設值; 有效值(含數字字串)轉為數值; 無效逐鍵取預設; dedupOverlap限0~1', function() {
+        it('TS-44 sweepNumOptsOf: 預設值; 有效值(含數字字串與各邊界)轉為數值; 無效逐鍵拒絕(原本取預設); dedupOverlap限0~1; eqYrMin與dedupOverlap只屬sweepPairs', function() {
             let f = common.sweepNumOptsOf
             assert.strictEqual(typeof f, 'function')
-            let D = { numTradeFinMin: 50, eqYrMin: 15, limit: 0, takeLimit: undefined, dedupOverlap: null }
-            assert.deepStrictEqual(f({}, 'sweepSingle'), D)
-            assert.deepStrictEqual(f(null, 'sweepSingle'), D)
-            assert.deepStrictEqual(f([1], 'sweepSingle'), D)
+            let S = { numTradeFinMin: 50, limit: 0, takeLimit: undefined }
+            let P = { ...S, eqYrMin: 15, dedupOverlap: null }
+            assert.deepStrictEqual(f({}, 'sweepSingle'), S)
+            assert.deepStrictEqual(f(null, 'sweepSingle'), S)
+            assert.deepStrictEqual(f({}, 'sweepPairs'), P)
+            assert.deepStrictEqual(f({ numTradeFinMin: null, eqYrMin: undefined, limit: null, takeLimit: null, dedupOverlap: null }, 'sweepPairs'), P)
             assert.deepStrictEqual(f({ numTradeFinMin: '3', eqYrMin: '-2.5', limit: '7', takeLimit: '2', dedupOverlap: '0.9' }, 'sweepPairs'), { numTradeFinMin: 3, eqYrMin: -2.5, limit: 7, takeLimit: 2, dedupOverlap: 0.9 })
-            assert.deepStrictEqual(f({ dedupOverlap: 0 }, 'sweepPairs').dedupOverlap, 0)
+            assert.deepStrictEqual(f({ numTradeFinMin: 0, eqYrMin: -3, limit: 0, takeLimit: 1, dedupOverlap: 0 }, 'sweepPairs'), { numTradeFinMin: 0, eqYrMin: -3, limit: 0, takeLimit: 1, dedupOverlap: 0 })
             assert.deepStrictEqual(f({ dedupOverlap: 1 }, 'sweepPairs').dedupOverlap, 1)
             let bads = {
-                numTradeFinMin: [Infinity, NaN, 'abc', '0x10', true, {}, []],
-                eqYrMin: [Infinity, NaN, 'abc', '0x10', true, {}, []],
-                limit: [-1, 1.5, true, 'abc', Infinity, '0x10', {}, []],
-                takeLimit: [0, -1, 1.5, true, 'abc', Infinity, '0x10', {}],
-                dedupOverlap: [-0.1, 1.5, 2, NaN, Infinity, 'abc', '0x10', true, {}],
+                numTradeFinMin: ['a finite number', [Infinity, NaN, 'abc', '0x10', true, {}, []]],
+                eqYrMin: ['a finite number', [Infinity, -Infinity, NaN, 'abc', '0x10', true, {}, []]],
+                limit: ['a non-negative integer', [-1, 1.5, true, 'abc', Infinity, '0x10', {}, []]],
+                takeLimit: ['a positive integer', [0, -1, 1.5, true, 'abc', Infinity, '0x10', {}]],
+                dedupOverlap: ['a number from 0 to 1', [-0.1, 1.5, 2, NaN, Infinity, 'abc', '0x10', true, {}]],
             }
-            for (let [k, vs] of Object.entries(bads)) {
+            for (let [k, [desc, vs]] of Object.entries(bads)) {
                 for (let v of vs) {
-                    assert.deepStrictEqual(f({ [k]: v }, 'sweepPairs'), D, `${k}:${String(v)}`)
+                    assert.strictEqual(msgOf(() => f({ [k]: v }, 'sweepPairs')), `invalid opt.${k}: must be ${desc}`, `${k}:${String(v)}`)
                 }
             }
-        })
-
-        it('TS-44 sweepNumOptsOf之debug警告: 無效之鍵各報一則(tag為「w-trade-strategy <呼叫者>」、鍵、須符合之說明、採用之預設); 有效之邊界值(limit 0、takeLimit 1、dedupOverlap 0與1)與debug非true皆不報', function() {
-            let f = common.sweepNumOptsOf
-            assert.strictEqual(typeof f, 'function')
-            let msgs = []
-            let funLog = (msg, info) => msgs.push([msg, info]) //debug警告每個行程每個[tag, 鍵]只報一次, 故各段用不同之tag
-            f({ debug: true, funLog, numTradeFinMin: 'x', eqYrMin: 'x', limit: -1, takeLimit: 0, dedupOverlap: 2 }, 'optsiteDbgA')
-            assert.strictEqual(msgs.length, 5)
-            let byKey = Object.fromEntries(msgs.map(([m, info]) => [info.key, [m, info]]))
-            let tag = 'w-trade-strategy optsiteDbgA'
-            let W = {
-                numTradeFinMin: 'a finite number, using default 50',
-                eqYrMin: 'a finite number, using default 15',
-                limit: 'a non-negative integer, using default 0',
-                takeLimit: 'a positive integer, using default undefined',
-                dedupOverlap: 'a number from 0 to 1, using default null',
-            }
-            assert.deepStrictEqual(Object.keys(byKey).sort(), Object.keys(W).sort())
-            for (let [k, w] of Object.entries(W)) {
-                assert.strictEqual(byKey[k][0], `[${tag}] invalid opt.${k}: must be ${w}`, k)
-                assert.deepStrictEqual(byKey[k][1], { fn: tag, reason: 'invalid', key: k }, k)
-            }
-            //有效之邊界值不報(limit 0為全量、dedupOverlap 0為有效之去重門檻、takeLimit 1為最小之有效值)
-            msgs.length = 0
-            f({ debug: true, funLog, numTradeFinMin: 0, eqYrMin: -3, limit: 0, takeLimit: 1, dedupOverlap: 0 }, 'optsiteDbgB')
-            f({ debug: true, funLog, limit: '7', takeLimit: '2', dedupOverlap: 1 }, 'optsiteDbgB')
-            f({ debug: true, funLog }, 'optsiteDbgB') //未給
-            assert.strictEqual(msgs.length, 0)
-            //debug非true不報
-            for (let dbg of [undefined, false, 1, 'true']) {
-                f({ debug: dbg, funLog, limit: -1 }, 'optsiteDbgC')
-            }
-            assert.strictEqual(msgs.length, 0)
         })
 
         describe('接線(sweepSingle、sweepPairs之數值選項)', function() {
 
             let c = null
             let pairs = null
+            //isRefused, 無效值於清空前次輸出之前拒絕: 訊息全等, 且輸出夾之檔案清單不變
+            let isRefused = async (run, fd, k, desc, vs) => {
+                let fs0 = fs.readdirSync(fd).sort()
+                for (let v of vs) {
+                    await assert.rejects(run({ [k]: v }), (e) => e.message === `invalid opt.${k}: must be ${desc}`, `${k} ${String(v)}`)
+                }
+                assert.deepStrictEqual(fs.readdirSync(fd).sort(), fs0)
+            }
 
             before(async function() {
                 this.timeout(300000)
@@ -318,7 +321,7 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
                 pairs = async (o) => sweepPairs(c, { numTradeFinMin: 3, eqYrMin: -1e9, takeLimit: 1, fdTar: path.resolve(fdTmp, 'p2_wire'), ...o })
             })
 
-            it('TS-44 sweepSingle之opt.limit經sweepNumOptsOf: 1.5、true、負數、字串視為未給即全量(修前1.5被當作1而只算1個因子); 數字字串照收', async function() {
+            it('TS-44 sweepSingle之opt.limit經sweepNumOptsOf: 1.5、true、負數、字串拒絕(最初之版本1.5被當作1而只算1個因子, 其後視為全量); 數字字串照收', async function() {
                 this.timeout(300000)
                 let run = async (o) => {
                     let r = await sweepSingle(c, { numTradeFinMin: 1e9, takeLimit: 1, filterKeys: (ks) => ks.slice(0, 5), fdTar: path.resolve(fdTmp, 'p1_limit'), ...o })
@@ -328,37 +331,33 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
                 assert.ok(nAll >= 3, `前提: 因子至少3個(${nAll})`)
                 assert.strictEqual(await run({ limit: 1 }), 1)
                 assert.strictEqual(await run({ limit: '2' }), 2)
-                assert.strictEqual(await run({ limit: 1.5 }), nAll)
-                assert.strictEqual(await run({ limit: true }), nAll)
-                assert.strictEqual(await run({ limit: -1 }), nAll)
-                assert.strictEqual(await run({ limit: 'abc', takeLimit: 'abc' }), nAll)
+                let fd = path.resolve(fdTmp, 'p1_limit')
+                await isRefused(run, fd, 'limit', 'a non-negative integer', [1.5, true, -1, 'abc'])
+                await isRefused(run, fd, 'takeLimit', 'a positive integer', ['abc', 0])
+                await isRefused(run, fd, 'numTradeFinMin', 'a finite number', [Infinity])
             })
 
-            it('TS-44 sweepPairs之opt.limit經sweepNumOptsOf: 1.5、true視為未給即全量(修前1.5被當作1); 數字字串照收', async function() {
+            it('TS-44 sweepPairs之opt.limit經sweepNumOptsOf: 1.5、true拒絕(最初之版本1.5被當作1, 其後視為全量); 數字字串照收', async function() {
                 this.timeout(300000)
                 let pAll = await pairs({})
                 let p1 = await pairs({ limit: 1 })
                 assert.ok(p1.nJobs < pAll.nJobs, `前提: limit 1之工作數(${p1.nJobs})少於全量(${pAll.nJobs})`)
                 assert.strictEqual((await pairs({ limit: '1' })).nJobs, p1.nJobs)
-                assert.strictEqual((await pairs({ limit: 1.5 })).nJobs, pAll.nJobs)
-                assert.strictEqual((await pairs({ limit: true })).nJobs, pAll.nJobs)
+                await isRefused(pairs, path.resolve(fdTmp, 'p2_wire'), 'limit', 'a non-negative integer', [1.5, true])
             })
 
-            it('TS-44 sweepPairs之opt.dedupOverlap經sweepNumOptsOf: 0~1之內為去重(數字字串轉為數值), 超出範圍或無效視為關閉(修前-1使全部視同質、只留一隻)', async function() {
+            it('TS-44 sweepPairs之opt.dedupOverlap經sweepNumOptsOf: 0~1之內為去重(數字字串轉為數值), 超出範圍或無效拒絕(最初之版本-1使全部視同質、只留一隻, 其後視為關閉)', async function() {
                 this.timeout(300000)
                 let pAll = await pairs({})
                 assert.ok(pAll.nOut >= 2 && pAll.nDrop === 0, `前提: 不去重時輸出至少2隻(${pAll.nOut})`)
                 let pDedup = await pairs({ dedupOverlap: 0 }) //門檻0使幾乎全部視同質
                 assert.ok(pDedup.nDrop > 0, `前提: 門檻0時有被去除者(${pDedup.nDrop})`)
-                for (let v of [-1, 2, 'abc', Infinity]) {
-                    let r = await pairs({ dedupOverlap: v })
-                    assert.deepStrictEqual([r.nOut, r.nDrop], [pAll.nOut, 0], `dedupOverlap ${String(v)}`)
-                }
+                await isRefused(pairs, path.resolve(fdTmp, 'p2_wire'), 'dedupOverlap', 'a number from 0 to 1', [-1, 2, 'abc', Infinity])
                 let rs = await pairs({ dedupOverlap: '0' })
                 assert.deepStrictEqual([rs.nOut, rs.nDrop], [pDedup.nOut, pDedup.nDrop])
             })
 
-            it('TS-44 sweepPairs之opt.eqYrMin經sweepNumOptsOf: 極高者(含數字字串)無輸出; 無效(-Infinity、NaN、字串)取預設15而與未給同(修前-Infinity使全部輸出)', async function() {
+            it('TS-44 sweepPairs之opt.eqYrMin經sweepNumOptsOf: 極高者(含數字字串)無輸出, 未給為15; 無效(-Infinity、NaN、字串)拒絕(最初之版本-Infinity使全部輸出, 其後取預設)', async function() {
                 this.timeout(300000)
                 let pAll = await pairs({})
                 assert.strictEqual((await pairs({ eqYrMin: 1e9 })).nOut, 0)
@@ -366,19 +365,20 @@ describe('optsite(逐站點之opt讀取與檢測)', function() {
                 let run = async (o) => sweepPairs(c, { numTradeFinMin: 3, takeLimit: 1, fdTar: path.resolve(fdTmp, 'p2_wire'), ...o })
                 let pDef = await run({})
                 assert.ok(pDef.nOut < pAll.nOut, `前提: 預設門檻15之輸出(${pDef.nOut})少於門檻-1e9(${pAll.nOut})`)
-                for (let v of [-Infinity, 'abc', NaN]) {
-                    assert.strictEqual((await run({ eqYrMin: v })).nOut, pDef.nOut, `eqYrMin ${String(v)}`)
-                }
+                await isRefused(run, path.resolve(fdTmp, 'p2_wire'), 'eqYrMin', 'a finite number', [-Infinity, 'abc', NaN])
             })
         })
 
-        it('TS-44 接線(原始碼掃描): sweepPairs以sweepNumOptsOf讀數值選項, createSolver以limitsOf, runRound以thOptsOf, fetchBinance以timeOptsOf; 不再以isnum判定', function() {
+        it('TS-44 接線(原始碼掃描): 兩支普測以readSweepOpt(內含sweepNumOptsOf)讀選項, 求解三入口以readSolveOpt(內含limitsOf、thOptsOf), fetchBinance以timeOptsOf; 不以isnum判定', function() {
             let src = (rel) => fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', rel), 'utf8')
-            assert.ok(src('sweep/sweepPairs.mjs').includes(`sweepNumOptsOf(opt, 'sweepPairs')`))
-            assert.ok(src('sweep/sweepSingle.mjs').includes(`sweepNumOptsOf(opt, 'sweepSingle')`))
-            assert.ok(src('solve/solve.mjs').includes('limitsOf(opt)'))
-            assert.ok(src('solve/solveRound.mjs').includes('thOptsOf(opt)'))
-            assert.ok(src('data/fetchBinance.mjs').includes('timeOptsOf(opt)'))
+            assert.ok(src('sweep/sweepPairs.mjs').includes(`readSweepOpt(cfg, opt, 'sweepPairs')`))
+            assert.ok(src('sweep/sweepSingle.mjs').includes(`readSweepOpt(cfg, opt, 'sweepSingle')`))
+            assert.ok(src('sweep/common.mjs').includes('sweepNumOptsOf(opt, stage)'))
+            assert.ok(src('solve/solve.mjs').includes('readSolveOpt(opt)'))
+            assert.strictEqual(src('solve/solveRound.mjs').split('let so = readSolveOpt(opt)').length - 1, 2) //prepareSolve與runRound
+            assert.ok(src('solve/solveRound.mjs').includes('ths: thOptsOf(opt)'))
+            assert.ok(src('solve/solveRound.mjs').includes('so.limits = limitsOf(opt)'))
+            assert.ok(src('data/fetchBinance.mjs').includes('timeOptsOf(opt, name)'))
             for (let rel of ['sweep/sweepPairs.mjs', 'sweep/sweepSingle.mjs', 'solve/solve.mjs', 'data/fetchBinance.mjs']) {
                 assert.ok(!/\bisnum\(|\bisp0int\(/.test(src(rel)), `${rel}不得再以isnum或isp0int判定opt`)
             }

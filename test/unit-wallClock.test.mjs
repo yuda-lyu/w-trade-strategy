@@ -174,7 +174,8 @@ describe('wallClock(訓練期等牆鐘界線落在空窗或重複之小時者拒
         assert.ok(!fs.existsSync(path.join(fdTmp, 'r')), 'normalizeCfg不建資料夾')
     })
 
-    it('K3 台北、UTC不受影響: 2026年全年每小時之標籤作訓練期終點與資料起點皆通過、原樣回傳', () => {
+    it('K3 台北、UTC不受影響: 2026年全年每小時之標籤作訓練期終點與資料起點皆通過、原樣回傳', function() {
+        this.timeout(600000) //17520次之純計算, 無等待; 平時約2分鐘, 機器忙時逾180秒
         let n = 0
         for (let tz of ['Asia/Taipei', 'UTC']) {
             for (let h = 0; h < 365 * 24; h++) {

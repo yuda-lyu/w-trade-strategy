@@ -163,7 +163,7 @@ describe('fsSite(檔案系統類站點改用wsemi既有函數)', function() {
     describe('pathRelation(TS-45)', function() {
 
         it('TS-45 canonOf之實體路徑取得: 錯誤碼取自拋出之錯誤(無碼、非物件、回傳null或空字串或非字串者皆為unknown), 訊息不含路徑與原生訊息; win32轉小寫而其餘平台原樣', function() {
-            let msg = (code) => `無法取得資料夾之實體路徑(${code}), 無法確認與原策略庫之關係, 不執行重算`
+            let msg = (code) => `無法取得資料夾之實體路徑(${code}), 無法確認各資料夾之關係, 不執行`
             let thrower = (v) => () => {
                 throw v
             }
@@ -219,7 +219,7 @@ describe('fsSite(檔案系統類站點改用wsemi既有函數)', function() {
             if (d === undefined) {
                 this.skip()
             }
-            assert.throws(() => canonOf(`${d}:\\no-such-folder\\x`), (e) => /^無法取得資料夾之實體路徑\(.+\), 無法確認與原策略庫之關係, 不執行重算$/.test(e.message) && !e.message.includes('no-such-folder'))
+            assert.throws(() => canonOf(`${d}:\\no-such-folder\\x`), (e) => /^無法取得資料夾之實體路徑\(.+\), 無法確認各資料夾之關係, 不執行$/.test(e.message) && !e.message.includes('no-such-folder'))
             assert.throws(() => relationOf(`${d}:\\no-such-folder\\x`, fdTmp), (e) => /^無法取得資料夾之實體路徑/.test(e.message))
         })
 

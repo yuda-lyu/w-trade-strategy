@@ -19,7 +19,7 @@ import { chkFactorValues } from './common.mjs'
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Integer} [opt.limit=0] 輸入每方向只取前limit個單因子，0為全量
  * @param {String} [opt.name='fdF1'] 輸入訊息所用之單因子策略資料夾名稱字串(程式常數，不含路徑)
- * @returns {Promise} 回傳Promise，resolve為{times,nBars,presentByKey,byMode:{long,short}}；所取之單因子策略有任一之方向或止盈比例不在先觸快取檔(sc.modes、sc.tps)者reject `invalid <name>: must hold strategies whose mode and rTakeProfit are built by buildCache with opt.modes and opt.tps`
+ * @returns {Promise} 回傳Promise，resolve為{times,nBars,presentByKey,byMode:{long,short}}；任一檔(含依opt.limit不取者)之比較符號、門檻、方向或止盈比例不合者reject(見readF1Factors)
  * @example
  * need test in nodejs.
  *
@@ -29,9 +29,10 @@ import { chkFactorValues } from './common.mjs'
 let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
 
     let limit = get(opt, 'limit', 0)
+    let name = get(opt, 'name', 'fdF1')
     let provideData = dataProvide(cfg.fds.ohlc, cfg.fds.param)
 
-    let factors = readF1Factors(fdF1, sc.tps)
+    let factors = readF1Factors(fdF1, sc, name) //各檔皆已檢核: 依方向分組後即看不出方向不合者
     let byMode = {
         long: factors.filter((f) => f.mode === 'long'),
         short: factors.filter((f) => f.mode === 'short'),
@@ -43,11 +44,6 @@ let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
     let all = [...byMode.long, ...byMode.short]
     if (all.length === 0) {
         throw new Error(`單因子策略資料夾[${fdF1}]無策略, 請先執行sweepSingle`)
-    }
-
-    //check, 配對之止盈止損候選取自兩個單因子策略, 其組合須皆在快取(例如以另一快取產出者即不合)
-    if (!all.every((f) => f.tpsl !== null && sc.modes.includes(f.mode))) {
-        throw new Error(`invalid ${get(opt, 'name', 'fdF1')}: must hold strategies whose mode and rTakeProfit are built by buildCache with opt.modes and opt.tps`)
     }
 
     let ohlc = await provideData.getTimeSeriesByTimeRange(sc.keyOhlc, sc.tr.ts, sc.tr.te)
@@ -83,7 +79,7 @@ let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
         let param = paramByKey.get(f.key)
         let fire = new Uint8Array(nBytes)
         for (let i = 0; i < nBars; i++) {
-            let b = f.sym === '>' ? param[i] > f.th : param[i] < f.th
+            let b = f.gt ? param[i] > f.thNum : param[i] < f.thNum
             if (b) {
                 fire[i >> 3] |= (1 << (i & 7))
             }

@@ -2,21 +2,12 @@ import path from 'path'
 import { Worker } from 'worker_threads'
 import get from 'lodash-es/get.js'
 import isfun from 'wsemi/src/isfun.mjs'
-import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
-import { prepareSolve, runRound, chkOml, omlOf, chkSeed, roundRandomOf } from './solveRound.mjs'
+import { EVENT_KEYS, prepareSolve, runRound, readSolveOpt, roundRandomOf } from './solveRound.mjs'
 import { serializableCfg } from '../cfg.mjs'
 import { ensureFolder, countJsonOrThrow } from '../util/fsx.mjs'
-import pathOptOf from '../util/chkPath.mjs'
+import errTextOf from '../util/errText.mjs'
 import { checkBasis } from '../util/basis.mjs'
-
-
-/**
- * solve之opt內允許為函數之事件欄位(其餘函數欄位於workers>0時不可用)
- *
- * @type {Array}
- */
-let EVENT_KEYS = Object.freeze(['onReady', 'onRound', 'onCandidate', 'onProgress', 'onError', 'shouldStop', 'gate'])
 
 
 /**
@@ -34,31 +25,6 @@ let SOLVE_OPT_KEYS = Object.freeze([
 
 
 /**
- * 取求解之併行數與停止條件數值: workers(非負整數, 0為本程序內循序)、maxStrategies、maxRounds、maxTimeMs(有限數值; 0與負值不設該停止條件)
- *
- * 數字字串轉為數值(檢測之值即使用之值); 無效(workers: 負值、小數、Infinity、'0x10'等取0; max*: Infinity、'Infinity'、'0x10'、NaN、非數值等取0即不設該條件, 原本以isnum收之並以原值比較); 非一般物件視為皆未給
- *
- * @function
- * @param {Object} opt 輸入求解設定物件
- * @returns {Object} 回傳{workers,maxStrategies,maxRounds,maxTimeMs}，值皆為數值
- * @example
- *
- * console.log(JSON.stringify(limitsOf({ workers: '2', maxRounds: 'Infinity', maxTimeMs: 5000 })))
- * // => {"workers":2,"maxStrategies":0,"maxRounds":0,"maxTimeMs":5000}
- *
- */
-let limitsOf = (opt) => {
-    let rd = getOptReader('w-trade-strategy createSolver', opt)
-    return {
-        workers: rd.int('workers', 0, { min: 0 }, 'a non-negative integer'),
-        maxStrategies: rd.num('maxStrategies', 0, {}, 'a finite number'),
-        maxRounds: rd.num('maxRounds', 0, {}, 'a finite number'),
-        maxTimeMs: rd.num('maxTimeMs', 0, {}, 'a finite number'),
-    }
-}
-
-
-/**
  * 建立求解器: 持續執行求解輪次擴建策略庫，提供事件回傳與停止條件
  *
  * 每輪為一次w-trade-solve estimFinder(隨機方向與指標組成，於訓練期率定門檻與止盈止損)，達門檻之策略由estimKeys寫入策略庫(同tkid僅於更佳時覆寫)
@@ -67,6 +33,7 @@ let limitsOf = (opt) => {
  * 停止條件: maxStrategies(策略庫檔數達此即停)、maxRounds(總輪數)、maxTimeMs、shouldStop(status) => bool、或呼叫stop()；起跑前即成立者不起任何輪次(workers>0亦同，不起worker)；workers>0時各worker每輪結束皆等主程序放行才起下一輪，故停止條件成立時進行中之他worker至多再完成當輪(總輪數至多超出workers-1)
  * 策略庫檔數(nStrategies): 建立求解器時讀不到者(權限、占用、開檔數過多等)throw `can not read a folder of the work root`(系統錯誤碼於err.code)，不當成0(nNew以之為基準，錯誤之0於整個求解期間使nNew偏大而依之停止者提早停止)；每輪結束時重取，該次讀不到者(狀態或列舉失敗)沿用前一輪之檔數(首輪為起跑時之檔數)，不中止求解，依檔數之停止條件至多延後至讀得到之次一輪；策略庫不存在者照舊為0
  * 回呼之錯誤: onReady、onCandidate、onRound、onProgress、onError與shouldStop同步拋錯者，start()一律以該錯誤拒絕(workers為0與大於0相同；gate拋錯不在此列，見下「資源閘」)；workers>0時不再放行新的輪次、不再觸發回呼，各worker完成當輪後結束，全部結束後才拒絕，stopReason為null(已有停止原因者保留)；其間仍在等待之閘拋錯者只記入errors
+ * worker之失敗: worker執行中拋錯者記入errors並觸發onError，該worker即結束，其餘worker照常執行；全部worker已結束而沒有任何停止條件成立(stopReason為null)且有worker失敗者，start()以首個worker錯誤拒絕、state為'error'(status()之nRounds、errors照留；原本: 已完成1輪以上者resolve為state 'done')；其餘worker執行至停止條件成立者照舊resolve，失敗者列於errors
  * worker之建立: 建立時即拋錯者(資源不足、設定無法序列化等)，已建立之worker全部結束後以該錯誤拒絕，不起任何輪次、不觸發回呼
  * 時間口徑: cfg.timeBasis有給時以{intervalSec,timeBasis}交給w-trade-solve之estimFinder(寫入策略之settings，加速核心與存檔前之官方重跑皆依之)；未給時不傳(同既有)
  * 工作根之口徑(meta/basis.json，見src/util/basis.mjs): 建立求解器時檢查(每根秒數、時間口徑、thsCond、levelNumTradeBounds須與標記一致；無標記而為非預設口徑時策略庫須為空)，不一致即throw；須寫標記者於首個策略存檔之前以重讀 → 比對 → 寫入(見runRound；中止後同設定再跑不被拒，兩個求解器交錯時後到者於存檔前即throw)；4hr且未給timeBasis、thsCond、levelNumTradeBounds者不寫標記(標記存在時照常比對)
@@ -78,37 +45,37 @@ let limitsOf = (opt) => {
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件(須含train)
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {String} [opt.fdStrategies] 輸入策略庫資料夾，預設cfg.fds.strategies(給了而非字串或含NUL字元即throw)；無法建立即throw固定訊息(見src/util/fsx.mjs)
- * @param {String} [opt.engine='fast'] 輸入評估核心，'fast'或'full'
- * @param {String} [opt.methodOml='RGA'] 輸入最佳化演算法，'RGA'、'DE'、'HS'、'PSO'或'ACO'
- * @param {Integer} [opt.workers=0] 輸入平行worker數，0為本程序內執行，須為非負整數(數字字串轉為數值)，無效取0(原本: 只認數值型之整數，數字字串'4'被靜默當0個worker; 現在: 數字字串轉為數值)
- * @param {Boolean} [opt.closeOnly=false] 輸入是否只用由Close推導之因子
- * @param {Array|String} [opt.comps] 輸入指標組成候選('a,b,c')，預設18種，依可用因子類別數自動過濾
- * @param {String} [opt.mode] 輸入固定交易方向'long'或'short'，未給時每輪隨機
+ * @param {String} [opt.engine='fast'] 輸入評估核心，'fast'或'full'，給了其他值即throw `invalid opt.engine: must be one of 'fast', 'full'`(原本: 不為'full'者一律當'fast'；使用方須配合: 不指定者不給此鍵)
+ * @param {String} [opt.methodOml='RGA'] 輸入最佳化演算法，'RGA'、'DE'、'HS'、'PSO'或'ACO'，給了其他值即throw(亦可置於opt.oml.methodOml，兩者皆給時以其為準、規則相同；原本: 其他值由w-trade-solve靜默改用'PSO')
+ * @param {Integer} [opt.workers=0] 輸入平行worker數，0為本程序內執行，須為非負整數(數字字串轉為數值)，給了其他值即throw `invalid opt.workers: must be a non-negative integer`(原本: 無效取0)
+ * @param {Boolean} [opt.closeOnly=false] 輸入是否只用由Close推導之因子，給了而非布林即throw(原本: 不為true者一律當false)
+ * @param {Array|String} [opt.comps] 輸入指標組成候選('a,b,c')，預設18種，依可用因子類別數自動過濾；須為非空字串或其組成之非空陣列，空陣列、空字串與其他值即throw `invalid opt.comps: must be a non-empty string or a non-empty array of them`(原本: 靜默改用全部18種；使用方須配合: 用全部者不給此鍵)
+ * @param {String} [opt.mode] 輸入固定交易方向'long'或'short'，未給時每輪隨機；給了其他值(含空字串)即throw `invalid opt.mode: must be one of 'long', 'short'`(原本: 靜默改為每輪隨機；使用方須配合: 要隨機者不給此鍵)
  * @param {String|Number} [opt.seed] 輸入求解之種子，字串(含空字串)或有限數字，給了則各輪之隨機取值改由roundRandomOf(種子, 輪序)導出(見上「種子」)，可重現；數字與其字串不同(7與'7')，-0與0相同；undefined與null為未給(同既有)；其他值於建立求解器時throw 'invalid opt.seed: must be a string or a valid number'，與opt.oml.random(含鍵即算)同時給即throw 'invalid opt.oml.random: must not be given with opt.seed'(皆先於任何建夾與寫檔)
  * @param {Array} [opt.thsTp] 輸入止盈門檻百分比陣列，空陣列為未給，預設1~10
  * @param {Array} [opt.thsSl] 輸入止損門檻百分比陣列，空陣列為未給，預設1~10
  * @param {Array} [opt.thsCond] 輸入各key條件門檻之格點陣列(原樣轉傳w-trade-solve之opt.thsCond；有效性與錯誤訊息由其決定，錯誤原樣上拋)，未給(含空陣列)為w-trade-solve之預設格點
  * @param {Array} [opt.levelNumTradeBounds] 輸入交易次數各級距之下界陣列(原樣轉傳w-trade-solve之opt.levelNumTradeBounds；記於策略檔之solve.levelNumTradeBounds，策略庫重算以之組檔名)，未給(含空陣列)為預設級距
- * @param {Number} [opt.thNumTrade=1] 輸入存檔之最少交易次數
+ * @param {Number} [opt.thNumTrade=1] 輸入存檔之最少交易次數，存檔門檻皆須為有限數值(數字字串轉為數值)，給了其他值即throw `invalid opt.<鍵>: must be a finite number`(原本: 視為未給；使用方須配合: 以Infinity表全部不存檔者改傳極大有限數值)
  * @param {Number} [opt.thRWin=0.5] 輸入存檔之最低勝率
  * @param {Number} [opt.thEqYr=0.15] 輸入存檔之最低等效年化(比例)
  * @param {Number} [opt.thREquivalentCumuProfitOrLossFinalNormYear] 輸入存檔之最低等效年化(比例)，為thEqYr之原名，兩者皆給時以thEqYr為準
- * @param {Function} [opt.funFilterKeysNorm] 輸入一般類因子key之過濾函數async (keys) => keys，僅workers為0時可用；未給且closeOnly為true時採Close-only過濾
+ * @param {Function} [opt.funFilterKeysNorm] 輸入一般類因子key之過濾函數async (keys) => keys，僅workers為0時可用；未給且closeOnly為true時採Close-only過濾；給了而非函數即throw(原本: 視為未給而用全部因子)
  * @param {Function} [opt.funFilterKeysIndex] 輸入指數類因子key之過濾函數，規則同funFilterKeysNorm
  * @param {Function} [opt.funFilterKeysVolumn] 輸入成交量類因子key之過濾函數，規則同funFilterKeysNorm
- * @param {Integer} [opt.maxRoundsPerWorker] 輸入每個worker至多執行之輪數，僅workers大於0時有效；未給或非正整數為不限
- * @param {Object} [opt.oml] 輸入最佳化演算法設定(如Np、Ng、NContiguous)，原樣傳遞；只收演算法之選擇與參數，不得含thsCond、levelNumTradeBounds、intervalSec、timeBasis(口徑鍵，一律以opt.<鍵>給；其值於攤平時會覆寫轉傳之口徑而繞過口徑標記)與另有對應選項之mode、comps、funFilterKeysNorm、funFilterKeysIndex、funFilterKeysVolumn、thsTp、thsSl、thNumTrade、thRWin、thREquivalentCumuProfitOrLossFinalNormYear、useShowLog，含者於建立求解器時throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(先於任何建夾與寫檔)；亦不得含求解器保留之useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave(覆寫者使存檔前不經官方重跑、不寫口徑標記)、provideData(序列提供者，覆寫者使求解讀cfg.fds以外之序列)、timeStart、timeEnd(訓練期，只由cfg.train決定)、uIni、unit(只由cfg.settings決定)與funRunStrategyCustom(回測核心，由opt.engine決定)，含者throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
- * @param {Number} [opt.maxStrategies] 輸入策略庫檔數達此即停，須為有限數值(數字字串轉為數值)，無效(Infinity、'Infinity'、'0x10'、NaN等)視為未給，0與負值不設此條件(原本: isnum收Infinity、'0x10'並以原值比較；使用方須配合: 以Infinity表不限者改不給此鍵)
+ * @param {Integer} [opt.maxRoundsPerWorker] 輸入每個worker至多執行之輪數，僅workers大於0時有效，須為整數(數字字串轉為數值)，未給、0與負值為不限，給了其他值即throw `invalid opt.maxRoundsPerWorker: must be an integer`(原本: 非正整數型之數值者，含數字字串，皆為不限)
+ * @param {Object} [opt.oml] 輸入最佳化演算法設定(如Np、Ng、NContiguous)，原樣傳遞，須為一般物件，給了其他值即throw `invalid opt.oml: must be an object`(原本: 視為未給)；只收演算法之選擇與參數，不得含thsCond、levelNumTradeBounds、intervalSec、timeBasis(口徑鍵，一律以opt.<鍵>給；其值於攤平時會覆寫轉傳之口徑而繞過口徑標記)與另有對應選項之mode、comps、funFilterKeysNorm、funFilterKeysIndex、funFilterKeysVolumn、thsTp、thsSl、thNumTrade、thRWin、thREquivalentCumuProfitOrLossFinalNormYear、useShowLog，含者於建立求解器時throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(先於任何建夾與寫檔)；亦不得含求解器保留之useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave(覆寫者使存檔前不經官方重跑、不寫口徑標記)、provideData(序列提供者，覆寫者使求解讀cfg.fds以外之序列)、timeStart、timeEnd(訓練期，只由cfg.train決定)、uIni、unit(只由cfg.settings決定)與funRunStrategyCustom(回測核心，由opt.engine決定)，含者throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
+ * @param {Number} [opt.maxStrategies] 輸入策略庫檔數達此即停，須為有限數值(數字字串轉為數值)，0與負值不設此條件，給了其他值(Infinity、'0x10'、NaN等)即throw `invalid opt.maxStrategies: must be a finite number`(原本: 視為未給而不停止；使用方須配合: 以Infinity表不限者改不給此鍵)
  * @param {Number} [opt.maxRounds] 輸入總輪數上限，規則同opt.maxStrategies
  * @param {Number} [opt.maxTimeMs] 輸入總時長上限(毫秒)，規則同opt.maxStrategies
- * @param {Function} [opt.shouldStop] 輸入自訂停止判斷(status) => Boolean，每輪結束檢查(起跑前與每個閘resolve後亦檢查)
+ * @param {Function} [opt.shouldStop] 輸入自訂停止判斷(status) => Boolean，每輪結束檢查(起跑前與每個閘resolve後亦檢查)；本鍵、opt.gate與各事件回呼給了而非函數即throw `invalid opt.<鍵>: must be a function`(原本: 不呼叫)
  * @param {Function} [opt.gate] 輸入每輪放行前之資源閘async ({workerId,...status}) => {}，resolve後才起該輪(含workers>0各worker之第1輪)；用於CPU/RAM超限時延後放行；閘等待中停止條件成立則不起跑；閘拋錯記入errors並照常放行；workers>0時可為函數(於主程序執行，不傳入worker)
  * @param {Function} [opt.onReady] 輸入準備完成回呼({workerId,counts,comps,engine})
  * @param {Function} [opt.onRound] 輸入每輪結束回呼({workerId,mode,comps,timeStart,timeEnd,candidates,...status})，其中elapsedMs為求解器累計耗時(status覆寫該輪耗時)；給opt.seed時另含round
  * @param {Function} [opt.onCandidate] 輸入每個達門檻候選回呼({workerId,mode,comps,keys,conds,settings,summary})；給opt.seed時另含round
  * @param {Function} [opt.onProgress] 輸入每輪結束之狀態回呼(status)
  * @param {Function} [opt.onError] 輸入worker與資源閘之錯誤回呼(err)；worker錯誤之回呼本身拋錯者start()以該錯誤拒絕，資源閘錯誤之回呼本身拋錯者忽略
- * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示求解過程log
+ * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示求解過程log，給了而非布林即throw(原本: 不為true者一律當false)
  * @returns {Object} 回傳求解器{start,stop,status}，start()回傳Promise(resolve為最終status)，stop()要求停止，status()回傳目前狀態{state,nRounds,nCandidates,nStrategies,nStrategiesStart,nNew,elapsedMs,workers,engine,fdStrategies,stopReason,errors}；cfg.settings含unit(基礎單位)時以其與cfg.settings.uIni求解(見runRound)
  * @example
  * need test in nodejs.
@@ -119,34 +86,31 @@ let limitsOf = (opt) => {
  */
 let createSolver = (cfg, opt = {}) => {
 
-    if (!isPlainObj(opt)) { //須為一般物件(null、陣列、Date、Map、類別實例皆拒)
-        throw new Error(`invalid opt`)
-    }
+    //opt, 須為一般物件(陣列、Date、Map、類別實例等皆拒); null與undefined為未給
+    getOptReader('w-trade-strategy createSolver', opt).assertOpt()
+    opt = opt ?? {}
     let unknown = Object.keys(opt).filter((k) => !SOLVE_OPT_KEYS.includes(k))
     if (unknown.length > 0) {
         throw new Error(`opt含不認得之鍵[${unknown.join(', ')}], 可用: ${SOLVE_OPT_KEYS.join(', ')}`)
     }
 
-    //oml, 不得含非演算法設定之鍵(先於任何建夾、寫檔與輪次; prepareSolve與runRound亦檢查, 見chkOml)
-    chkOml(opt)
-
-    //seed, 求解之種子(只讀一次; 先於任何建夾、寫檔與輪次): 給了須為字串或有限數字(見chkSeed), 且opt.oml不得含random(含鍵即算; 兩者皆會驅動w-trade-solve之隨機取值); 未給為null(同既有)
-    let seed = chkSeed(get(opt, 'seed', null))
-    if (seed !== null) {
-        let omlS = omlOf(opt)
-        if (omlS !== null && Object.keys(omlS).includes('random')) {
-            throw new Error('invalid opt.oml.random: must not be given with opt.seed')
+    //so, 求解選項給了而無效即拋錯(先於任何讀檔、建夾、寫檔與輪次; prepareSolve與runRound亦檢查, 見readSolveOpt); seed為求解之種子(未給為null, 同既有)
+    let so = readSolveOpt(opt)
+    let { engine, seed, events } = so
+    let { workers, maxStrategies, maxRounds, maxTimeMs, maxRoundsPerWorker } = so.limits
+    if (workers > 0) {
+        for (let k of Object.keys(opt)) {
+            if (isfun(opt[k]) && !EVENT_KEYS.includes(k)) {
+                throw new Error(`workers>0時opt.${k}不可為函數(worker無法序列化), 請改用closeOnly等旗標或workers:0`)
+            }
         }
     }
-
-    let { workers, maxStrategies, maxRounds, maxTimeMs } = limitsOf(opt)
-    let vSt = pathOptOf(get(opt, 'fdStrategies'), 'opt.fdStrategies')
-    let fdStrategies = vSt !== null ? path.resolve(vSt) : cfg.fds.strategies
+    let fdStrategies = so.fdStrategies !== null ? path.resolve(so.fdStrategies) : cfg.fds.strategies
 
     //basis, 工作根之口徑檢查(先於建夾與任何輪次; 不一致或無標記而策略庫已有他口徑之策略即throw); 須寫標記者由runRound於首個策略存檔之前以重讀 → 比對 → 寫入(求解選項此時已經w-trade-solve檢測, 無效者不留標記)
     checkBasis(cfg, 'solve', { fdStrategies, optSolve: opt })
 
-    ensureFolder(fdStrategies, vSt !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
+    ensureFolder(fdStrategies, so.fdStrategies !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
 
     let st = {
         state: 'idle',
@@ -155,7 +119,7 @@ let createSolver = (cfg, opt = {}) => {
         nStrategies: countJsonOrThrow(fdStrategies), //讀不到者拋錯: nNew之基準, 誤為0時整個求解期間皆偏大
         nStrategiesStart: 0,
         workers,
-        engine: get(opt, 'engine', 'fast') === 'full' ? 'full' : 'fast',
+        engine,
         fdStrategies,
         errors: [],
     }
@@ -167,9 +131,8 @@ let createSolver = (cfg, opt = {}) => {
     let wakeGate = () => {} //workers為0時使等待中之閘立即結束(由stop()呼叫; 每次等閘前更換)
 
     let emit = (name, ev) => {
-        let f = get(opt, name, null)
-        if (isfun(f)) {
-            f(ev)
+        if (events[name] !== null) {
+            events[name](ev)
         }
     }
 
@@ -194,7 +157,7 @@ let createSolver = (cfg, opt = {}) => {
         if (maxTimeMs > 0 && t0 !== null && Date.now() - t0 >= maxTimeMs) {
             return 'maxTimeMs'
         }
-        if (isfun(opt.shouldStop) && opt.shouldStop(status()) === true) {
+        if (events.shouldStop !== null && events.shouldStop(status()) === true) {
             return 'shouldStop'
         }
         return null
@@ -203,15 +166,14 @@ let createSolver = (cfg, opt = {}) => {
     //waitGate, 每輪放行前之資源閘(opt.gate): 主程序await其resolve後才放行; 閘拋錯記入errors並觸發onError, 照常放行(不使求解卡死, onError本身拋錯亦忽略)
     //  isFailed為true(閘等待期間求解已失敗)或start()已結算者只記errors: 失敗或結算後不再觸發回呼
     let waitGate = async (workerId, isFailed = () => false) => {
-        let gate = opt.gate
-        if (!isfun(gate)) {
+        if (events.gate === null) {
             return
         }
         try {
-            await gate({ workerId, ...status() })
+            await events.gate({ workerId, ...status() })
         }
         catch (err) {
-            st.errors.push(String((err && err.stack) || err))
+            st.errors.push(errTextOf(err))
             if (isFailed() || st.state !== 'running') {
                 return
             }
@@ -234,7 +196,7 @@ let createSolver = (cfg, opt = {}) => {
     }
 
     let runInProcess = async () => {
-        let prep = await prepareSolve(cfg, { ...opt, fdStrategies })
+        let prep = await prepareSolve(cfg, { ...opt, seed, fdStrategies }) //種子為建立求解器時讀得之值(opt.seed只讀一次, 下同)
         emit('onReady', { workerId: 0, counts: prep.counts, comps: prep.comps, engine: prep.engine })
         stopReason = checkStop()
         let k = 0 //輪序(0起, 依起跑之先後)
@@ -248,7 +210,7 @@ let createSolver = (cfg, opt = {}) => {
                 break
             }
             if (seed === null) {
-                let r = await runRound(cfg, opt, prep, {
+                let r = await runRound(cfg, { ...opt, seed }, prep, {
                     onCandidate: (ev) => emit('onCandidate', { workerId: 0, ...ev }),
                 })
                 onRoundDone({ workerId: 0, ...r })
@@ -256,7 +218,7 @@ let createSolver = (cfg, opt = {}) => {
             else {
                 //給了種子: 本輪之產生函數由種子與輪序導出(roundRandomOf), 事件另含round
                 let round = k
-                let r = await runRound(cfg, { ...opt, random: roundRandomOf(seed, round) }, prep, {
+                let r = await runRound(cfg, { ...opt, seed, random: roundRandomOf(seed, round) }, prep, {
                     onCandidate: (ev) => emit('onCandidate', { workerId: 0, round, ...ev }),
                 })
                 onRoundDone({ workerId: 0, round, ...r })
@@ -267,11 +229,6 @@ let createSolver = (cfg, opt = {}) => {
     }
 
     let runWorkers = async () => {
-        for (let k of Object.keys(opt)) {
-            if (isfun(opt[k]) && !EVENT_KEYS.includes(k)) {
-                throw new Error(`workers>0時opt.${k}不可為函數(worker無法序列化), 請改用closeOnly等旗標或workers:0`)
-            }
-        }
         let optSer = {}
         for (let k of Object.keys(opt)) {
             if (!isfun(opt[k])) {
@@ -288,12 +245,18 @@ let createSolver = (cfg, opt = {}) => {
         if (stopReason) {
             return //起跑前即達停止條件(如策略庫已達maxStrategies、或已stop()), 不起worker(同workers為0)
         }
-        let capPerWorker = Number.isInteger(opt.maxRoundsPerWorker) && opt.maxRoundsPerWorker > 0 ? opt.maxRoundsPerWorker : 0
         let roundsOf = {}
         await new Promise((resolve, reject) => {
             let alive = 0 //已建立而未結束之worker數(結束之事件不於建立之迴圈內觸發)
             let settled = false
             let failed = null //{err}, 主程序於事件處理中之首個拋錯(使用端回呼、shouldStop等)
+            let errWorker = null //首個worker錯誤之文字(資源閘之拋錯不在此列: 照常放行, 不算求解失敗)
+            let onWorkerError = (text) => {
+                st.errors.push(text)
+                if (errWorker === null) {
+                    errWorker = text
+                }
+            }
             let sendStop = () => {
                 for (let wk of wks) {
                     try {
@@ -329,8 +292,8 @@ let createSolver = (cfg, opt = {}) => {
                     if (failed !== null) {
                         reject(failed.err)
                     }
-                    else if (!stopReason && st.nRounds === 0 && st.errors.length > 0) {
-                        reject(new Error(st.errors[0]))
+                    else if (!stopReason && errWorker !== null) {
+                        reject(new Error(errWorker)) //沒有任何停止條件成立而全部結束: 求解因worker失敗而提早結束, 不得當成完成(已完成之輪數與錯誤留於status())
                     }
                     else {
                         resolve()
@@ -374,7 +337,7 @@ let createSolver = (cfg, opt = {}) => {
                     return
                 }
                 if (m.type === 'error') {
-                    st.errors.push(m.err)
+                    onWorkerError(m.err)
                     wk.terminate() //worker之parentPort監聯會撐住執行緒, 由主程序終止
                     if (failed === null) {
                         emit('onError', new Error(m.err))
@@ -400,7 +363,7 @@ let createSolver = (cfg, opt = {}) => {
                     maybeStop()
                     if (!stopReason) {
                         roundsOf[m.workerId] = (roundsOf[m.workerId] || 0) + 1
-                        if (capPerWorker > 0 && roundsOf[m.workerId] >= capPerWorker) {
+                        if (maxRoundsPerWorker > 0 && roundsOf[m.workerId] >= maxRoundsPerWorker) {
                             proceed(wk) //該worker已達maxRoundsPerWorker, 放行後即結束, 不會再起跑, 故不過閘
                         }
                         else {
@@ -437,7 +400,7 @@ let createSolver = (cfg, opt = {}) => {
                     }
                 })
                 wk.on('error', (err) => {
-                    st.errors.push(String((err && err.stack) || err))
+                    onWorkerError(errTextOf(err))
                     if (failed !== null) {
                         return
                     }
@@ -510,5 +473,5 @@ let createSolver = (cfg, opt = {}) => {
 let solve = (cfg, opt = {}) => createSolver(cfg, opt).start()
 
 
-export { createSolver, solve, limitsOf, EVENT_KEYS, SOLVE_OPT_KEYS }
+export { createSolver, solve, SOLVE_OPT_KEYS }
 export default solve

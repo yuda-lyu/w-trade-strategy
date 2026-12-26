@@ -117,6 +117,9 @@ describe('solveProvide(求解之序列提供者各輪共用)', function() {
         fs.rmSync(fdTmp, { recursive: true, force: true })
     })
 
+    //wantReads, 一個求解程序全程之讀檔次數: 因子檔1次; K線檔2次(準備期核對因子所依據之K線檔1次〔TS-62〕、提供者1次), 皆不隨輪數增加
+    let wantReads = () => Object.fromEntries(seriesFilesOf(pl.cfg).map((fp) => [fp, path.dirname(fp) === path.resolve(pl.cfg.fds.ohlc) ? 2 : 1]))
+
     it('SP1 prepareSolve回傳序列提供者provideData與建立時之資料夾fdsData', async function() {
         this.timeout(120000)
         let prep = await prepareSolve(pl.cfg, { ...det(1, 'long'), fdStrategies: path.resolve(fdTmp, 'sp1') })
@@ -138,7 +141,7 @@ describe('solveProvide(求解之序列提供者各輪共用)', function() {
         assert.notStrictEqual(pl.cfg.train.timeEnd, pl.cfg.train.timeEndByMode.short) //前提: 兩個時間窗不同
     })
 
-    it('SP3 共用提供者時首輪之後不再讀序列檔、全程每檔至多讀一次; 未共用者每輪皆讀全部序列檔', async function() {
+    it('SP3 共用提供者時首輪之後不再讀序列檔、全程每個因子檔只讀一次(K線檔另於準備期讀一次以核對); 未共用者每輪皆讀全部序列檔', async function() {
         this.timeout(180000)
         let files = seriesFilesOf(pl.cfg)
         assert.ok(files.length >= 5, '前提: 序列檔(K線與因子)有多個')
@@ -163,7 +166,7 @@ describe('solveProvide(求解之序列提供者各輪共用)', function() {
             }
         }
         assert.deepStrictEqual(Object.keys(all).sort(), files.slice().sort(), '全部序列檔皆讀過(首輪補讀K線檔)')
-        assert.ok(Object.values(all).every((v) => v === 1), '每檔只讀一次')
+        assert.deepStrictEqual(all, wantReads())
 
         //未共用(既有之行為): 每輪讀全部序列檔 —— 計數之鑑別前提
         let prepB = await prepareSolve(pl.cfg, { ...det(3, 'long'), fdStrategies: path.resolve(fdTmp, 'sp3b') })
@@ -263,7 +266,7 @@ describe('solveProvide(求解之序列提供者各輪共用)', function() {
         assert.ok(!fs.existsSync(path.resolve(fdTmp, 'sp6')) || fs.readdirSync(path.resolve(fdTmp, 'sp6')).filter((f) => f.endsWith('.json')).length === 0, '先於求解: 無策略存檔')
     })
 
-    it('SP7 求解器(in-process, 3輪)全程讀每個序列檔至多一次', async function() {
+    it('SP7 求解器(in-process, 3輪)全程讀每個因子檔一次、K線檔兩次(其一為準備期之核對), 不隨輪數增加', async function() {
         this.timeout(180000)
         let fd = path.resolve(fdTmp, 'sp7')
         let st = null
@@ -272,10 +275,10 @@ describe('solveProvide(求解之序列提供者各輪共用)', function() {
         })
         assert.strictEqual(st.nRounds, 3, '前提: 確實跑了3輪')
         assert.deepStrictEqual(Object.keys(cnt).sort(), seriesFilesOf(pl.cfg).sort(), '前提: 計數看得到全部序列檔之讀檔')
-        assert.ok(Object.values(cnt).every((v) => v === 1), `每檔至多讀一次: ${JSON.stringify(Object.values(cnt))}`)
+        assert.deepStrictEqual(cnt, wantReads())
     })
 
-    it('SP8 求解器(workers>0): 各worker之執行緒讀每個序列檔恰一次(每worker 2輪), 主執行緒不讀', async function() {
+    it('SP8 求解器(workers>0): 各worker之執行緒讀每個因子檔恰一次、K線檔恰兩次(每worker 2輪), 主執行緒不讀', async function() {
         this.timeout(180000)
         let fpIn = path.resolve(fdTmp, 'sp8.json')
         let fpLog = path.resolve(fdTmp, 'sp8.log')
@@ -302,7 +305,7 @@ describe('solveProvide(求解之序列提供者各輪共用)', function() {
         assert.strictEqual(tids.length, 2, '前提: 計數看得到兩個worker之讀檔')
         for (let tid of tids) {
             assert.deepStrictEqual(Object.keys(byTid[tid]).sort(), seriesFilesOf(pl.cfg).sort(), `執行緒${tid}讀過全部序列檔`)
-            assert.ok(Object.values(byTid[tid]).every((v) => v === 1), `執行緒${tid}每檔恰讀一次: ${JSON.stringify(Object.values(byTid[tid]))}`)
+            assert.deepStrictEqual(byTid[tid], wantReads(), `執行緒${tid}`)
         }
     })
 

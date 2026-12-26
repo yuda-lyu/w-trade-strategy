@@ -203,7 +203,7 @@ describe('路徑內判定與清空輸出夾(TS-19、TS-34)', function() {
                 let drive = ['Q:', 'R:', 'Y:', 'Z:'].find((d) => !fs.existsSync(`${d}\\`))
                 assert.ok(drive, '前提: 有未掛載之磁碟機代號')
                 //TS-45 各層皆不存在(未掛載之磁碟機)取不到實體路徑: 原本退回字串比較而得null, 現在throw(無法確認兩夾之關係即不執行)
-                assert.throws(() => relationOf(`${drive}${lib.slice(2)}\\a`, lib), (e) => /^無法取得資料夾之實體路徑\(.+\), 無法確認與原策略庫之關係, 不執行重算$/.test(e.message) && !e.message.includes(drive))
+                assert.throws(() => relationOf(`${drive}${lib.slice(2)}\\a`, lib), (e) => /^無法取得資料夾之實體路徑\(.+\), 無法確認各資料夾之關係, 不執行$/.test(e.message) && !e.message.includes(drive))
                 got.push(relationOf(path.resolve(lib.toUpperCase(), '..FOO'), lib))
             }
             assert.deepStrictEqual(got, ['aInB', 'aInB', 'bInA', null, null, ...(isWin ? ['aInB'] : [])])

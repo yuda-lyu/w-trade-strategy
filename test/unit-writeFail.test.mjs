@@ -222,6 +222,54 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             assert.deepStrictEqual(fs.readdirSync(d), ['b.json'])
         })
 
+        it('W01 刪除失敗、回報成功而檔案仍在、刪除後讀不到其狀態: 皆以固定訊息拒(有系統錯誤者帶code)', async function() {
+            let d = freshDir()
+            let fp = path.resolve(d, 'a.json')
+            fs.writeFileSync(fp, '{"i":3}', 'utf8')
+            for (let code of ['EPERM', 'EACCES', 'EBUSY']) {
+                await expectFault('unlinkSync', isSame(fp), code, () => removeFile(fp, 'cfg.fds.meta'), msgWrite('cfg.fds.meta'))
+                assert.strictEqual(fs.readFileSync(fp, 'utf8'), '{"i":3}', code)
+            }
+            //回報成功而檔案仍在(刪除函數讀不到狀態時可能當成不存在): 由其後之確認判出, 無系統錯誤可帶
+            let un = fs.unlinkSync
+            let hits = 0
+            fs.unlinkSync = (p, ...x) => {
+                if (path.resolve(String(p)) === fp) {
+                    hits += 1
+                    return undefined
+                }
+                return un.call(fs, p, ...x)
+            }
+            try {
+                assert.throws(() => removeFile(fp, 'cfg.fds.meta'), failsWith(msgWrite('cfg.fds.meta'), undefined))
+            }
+            finally {
+                fs.unlinkSync = un
+            }
+            assert.ok(hits > 0, '前提: 確經刪除')
+            //刪除後讀不到其狀態
+            let gone = false
+            let lst = fs.lstatSync
+            fs.unlinkSync = (p, ...x) => {
+                let r = un.call(fs, p, ...x)
+                gone = gone || path.resolve(String(p)) === fp
+                return r
+            }
+            fs.lstatSync = (p, ...x) => {
+                if (gone && path.resolve(String(p)) === fp) {
+                    throw Object.assign(new Error(`EBUSY: native message ${fdTmp}`), { code: 'EBUSY' })
+                }
+                return lst.call(fs, p, ...x)
+            }
+            try {
+                assert.throws(() => removeFile(fp, 'cfg.fds.meta'), failsWith(msgWrite('cfg.fds.meta'), 'EBUSY'))
+            }
+            finally {
+                Object.assign(fs, { unlinkSync: un, lstatSync: lst })
+            }
+            assert.ok(gone, '前提: 確已刪除')
+        })
+
     })
 
 
@@ -308,6 +356,12 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
         let p2Opt = { numTradeFinMin: 3, eqYrMin: -1e9, limit: 4, takeLimit: 2 }
         //withFds, 以他處之資料夾覆寫cfg.fds
         let withFds = (fds) => normalizeCfg({ ...c, fds: { ...c.fds, ...fds } })
+        //cloneOf, 基準工作根之複本: 寫到一半而留下未完成標記之案用之, 不使其後各案被擋
+        let cloneOf = () => {
+            let root = path.resolve(freshDir(), 'root')
+            fs.cpSync(c.root, root, { recursive: true })
+            return normalizeCfg(cfgOf(path.resolve(fdTmp, 'base'), 500, { root }).cfg)
+        }
 
         before(async function() {
             this.timeout(180000)
@@ -321,6 +375,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
         })
 
         it('W01～W03 buildOhlc: 價格與指數K線寫入失敗為cfg.fds.ohlc, meta寫入失敗為cfg.fds.meta; 失敗時meta/ohlc.json不變且不留暫存檔', async function() {
+            let c = cloneOf()
             let before = snapFiles(c.root)
             let sites = [
                 [path.resolve(c.fds.ohlc, `${c.keyOhlc}.json`), 'cfg.fds.ohlc'],
@@ -331,6 +386,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
                 await expectFault('writeFileSync', isFileOrTmp(fp), 'ENOSPC', () => buildOhlc(c), msgWrite(name))
                 assert.strictEqual(snapFiles(c.fds.meta)['ohlc.json'], before[path.join('meta', 'ohlc.json')])
                 assert.deepStrictEqual(tmps(c.root), [])
+                assert.ok(fs.existsSync(path.resolve(c.fds.meta, 'ohlc.incomplete.json')), '未完成標記留著') //TS-61
             }
         })
 
@@ -344,6 +400,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
 
         //定義之因子序列由w-data-trade之dataConvert寫出(不在本套件之寫入站點); 本套件寫出者為opt.series與meta/params.json
         it('W01～W03 buildParams: opt.series之序列與meta/params.json寫入失敗; meta不寫新內容', async function() {
+            let c = cloneOf()
             let fpMeta = path.resolve(c.fds.meta, 'params.json')
             let before = fs.readFileSync(fpMeta, 'utf8')
             let series = { myser: [{ time: '2023-01-01T00:00:00', param: 1 }] }
@@ -359,62 +416,27 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             let fdP = path.resolve(freshDir(), 'param')
             await expectFault('mkdirSync', isSame(fdP), 'EACCES', () => buildCache(withFds({ param: fdP })), msgCreate('cfg.fds.param'))
             let fpMeta = path.resolve(c.fds.meta, 'cache.json')
+            let rec = fs.readFileSync(fpMeta, 'utf8')
             await expectFault('writeFileSync', isFileOrTmp(fpMeta), 'ENOSPC', () => buildCache(c, { force: true }), msgWrite('cfg.fds.meta'))
-            assert.deepStrictEqual([fs.existsSync(fpMeta), tmps(c.fds.meta)], [false, []]) //前次之紀錄於建置前即失效, 不留(否則以舊設定再執行即認可新快取)
+            assert.deepStrictEqual([fs.readFileSync(fpMeta, 'utf8'), tmps(c.fds.meta)], [rec, []]) //改為重建中之寫入失敗: 前次之紀錄不變(快取未動)
+            let n = 0
+            await expectFault('writeFileSync', (p) => isFileOrTmp(fpMeta)(p) && ++n > 1, 'ENOSPC', () => buildCache(c, { force: true }), msgWrite('cfg.fds.meta'))
+            assert.deepStrictEqual([JSON.parse(fs.readFileSync(fpMeta, 'utf8')).building, tmps(c.fds.meta)], [true, []]) //新紀錄之寫入失敗: 留重建中之紀錄, 不以舊設定認可新快取
             assert.strictEqual((await buildCache(c)).changed, true) //再執行即重建
             assert.strictEqual((await buildCache(c)).changed, false)
         })
 
-        it('W01～W03 buildCache之前次紀錄: 刪除失敗、刪除後仍在或讀不到其狀態者以寫入失敗之訊息throw而不重建, 快取與紀錄逐位元組不變', async function() {
+        it('W01～W03 buildCache之前次紀錄: 改為重建中之改名失敗(含占用類錯誤碼)者以寫入失敗之訊息throw而不重建, 快取與紀錄逐位元組不變', async function() {
             this.timeout(120000)
             let fpMeta = path.resolve(c.fds.meta, 'cache.json')
             let files = () => [fpMeta, fpCacheOf(c)].map((fp) => fs.readFileSync(fp, 'utf8'))
             await buildCache(c)
             let s0 = files()
             for (let code of ['EPERM', 'EACCES', 'EBUSY']) {
-                await expectFault('unlinkSync', isSame(fpMeta), code, () => buildCache(c, { force: true }), msgWrite('cfg.fds.meta'))
-                assert.deepStrictEqual(files(), s0, code)
+                await expectFault('renameSync', isSame(fpMeta), code, () => buildCache(c, { force: true }), msgWrite('cfg.fds.meta'))
+                assert.deepStrictEqual([files(), tmps(c.fds.meta)], [s0, []], code)
             }
-            //回報成功而檔案仍在(刪除函數讀不到狀態時可能當成不存在): 由其後之確認判出, 無系統錯誤可帶
-            let un = fs.unlinkSync
-            let hits = 0
-            fs.unlinkSync = (p, ...x) => {
-                if (path.resolve(String(p)) === fpMeta) {
-                    hits += 1
-                    return undefined
-                }
-                return un.call(fs, p, ...x)
-            }
-            try {
-                await assert.rejects(buildCache(c, { force: true }), failsWith(msgWrite('cfg.fds.meta'), undefined))
-            }
-            finally {
-                fs.unlinkSync = un
-            }
-            assert.ok(hits > 0, '前提: 確經刪除')
-            assert.deepStrictEqual(files(), s0)
-            //刪除後讀不到其狀態
-            let gone = false
-            let lst = fs.lstatSync
-            fs.unlinkSync = (p, ...x) => {
-                let r = un.call(fs, p, ...x)
-                gone = gone || path.resolve(String(p)) === fpMeta
-                return r
-            }
-            fs.lstatSync = (p, ...x) => {
-                if (gone && path.resolve(String(p)) === fpMeta) {
-                    throw Object.assign(new Error(`EBUSY: native message ${fdTmp}`), { code: 'EBUSY' })
-                }
-                return lst.call(fs, p, ...x)
-            }
-            try {
-                await assert.rejects(buildCache(c, { force: true }), failsWith(msgWrite('cfg.fds.meta'), 'EBUSY'))
-            }
-            finally {
-                Object.assign(fs, { unlinkSync: un, lstatSync: lst })
-            }
-            assert.strictEqual(fs.readFileSync(fpCacheOf(c), 'utf8'), s0[1])
-            assert.strictEqual((await buildCache(c)).changed, true) //紀錄已不存在, 排除後重建
+            assert.strictEqual((await buildCache(c)).changed, false) //紀錄與快取皆未動, 排除後照常沿用
         })
 
         for (let [fnName, sweep, dflt, opt] of [['sweepSingle', sweepSingle, 'strategiesP1', swOpt], ['sweepPairs', sweepPairs, 'strategiesP2', p2Opt]]) {

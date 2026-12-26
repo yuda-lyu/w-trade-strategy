@@ -235,7 +235,7 @@ describe('buildParams', function() {
         assert.ok(LEGACY_NM.some((k) => meta3.nm[k].std !== meta0.nm[k].std))
     })
 
-    it('停用之輸出逐個判定: meta只凍結其中1個者只計算該1個; 輸出皆已停用之定義列入dropped, 無其他可計算者即throw; 非true之legacy不視為停用', async function() {
+    it('停用之輸出逐個判定: meta只凍結其中1個者只計算該1個; 輸出皆已停用之定義列入dropped, 無其他可計算者即throw; legacy不為布林者拒絕', async function() {
         this.timeout(120000)
         let { cfg } = cfgOf(fdTmp, 300, { root: path.resolve(fdTmp, 'lgPart') })
         let c = normalizeCfg(cfg)
@@ -251,12 +251,15 @@ describe('buildParams', function() {
         assert.deepStrictEqual(r2.dropped, [{ id: 'price_ohlc_lg', reason: '輸出皆已停用' }])
         assert.deepStrictEqual(r2.defs, ['price_ohlc_close'])
         await assert.rejects(buildParams(c, { defs: [mkDef(true)] }), /無可計算之參數定義/)
-        for (let v of [false, 1, 'true', null, undefined]) {
+        for (let v of [false, null, undefined]) {
             assert.ok(!('legacy' in validateDef(mkDef(v), 0).methods[0].deals[0]), String(v))
         }
+        for (let v of [1, 'true', {}]) { //TS-58: 不當成未標而計算已停用之輸出
+            assert.throws(() => validateDef(mkDef(v), 0), { message: 'invalid defs[0].methods[0].deals[0].legacy: must be a boolean' })
+        }
         assert.deepStrictEqual(validateDef(mkDef(true), 0).methods[0].deals, [{ keyIn: 'Close', keyOut: 'param', nm: null, legacy: true }])
-        //非true者視為未標: 新建之工作根照常計算
-        for (let v of [false, 1, 'true']) {
+        //false與未標: 新建之工作根照常計算
+        for (let v of [false, undefined]) {
             let r3 = await buildParams(c, { defs: [mkDef(v)] })
             assert.deepStrictEqual(r3.dropped, [], String(v))
             assert.ok(r3.keys.includes('price_ohlc_Close_param_ma_1day'), String(v))
@@ -495,7 +498,7 @@ describe('buildParams', function() {
         let series = {
             ext_signal: arrP.map((v, i) => ({ time: v.time, param: i % 2 })),
         }
-        let r = await buildParams(c, { only: [], extraDefs, calcs: { logret: calcLogRet }, series })
+        let r = await buildParams(c, { only: extraDefs.map((v) => v.id), extraDefs, calcs: { logret: calcLogRet }, series })
         assert.ok(r.keys.includes('price_ohlc_none_lr_logret_1bar'), r.keys.join(','))
         assert.ok(r.keys.includes('ext_signal'))
         assert.ok(r.keys.includes('price_ohlc_Close_param_ma_1day'))
@@ -503,7 +506,7 @@ describe('buildParams', function() {
         assert.deepStrictEqual(meta.nm[nmKeyOf({ id: 'price_ohlc_fixednm' }, 'ma', 'Close', 'param')], { avg: 100, std: 10 })
         assert.deepStrictEqual(meta.seriesKeys, ['ext_signal'])
         //自訂method未提供計算函數時throw
-        await assert.rejects(buildParams(c, { only: [], extraDefs: [extraDefs[0]] }), /無對應之計算函數/)
+        await assert.rejects(buildParams(c, { only: [extraDefs[0].id], extraDefs: [extraDefs[0]] }), /無對應之計算函數/)
     })
 
     //checkPeriods, 依手寫之[標籤, 根數, 第1筆時間]表驗證maNorm之key集合(恰為該表, 不多不少)與各序列之長度及第1筆時間, 並驗證rsi與candle之key
@@ -1736,7 +1739,7 @@ describe('buildParams', function() {
                 //呼叫點2: pl.prepare({ paramsOpt })(另一個全新之工作根)
                 let { cfg: cfg2 } = cfgOf(fdTmp, 300, { root: path.resolve(fdTmp, 'nm-pl2') })
                 let pl2 = createPipeline(cfg2)
-                await assert.rejects(pl2.prepare({ cache: false, paramsOpt: { only: ['price_ohlc_rsi'], nmStat: 'x' } }), (e) => e.message === MSG_STAT)
+                await assert.rejects(pl2.prepare({ cache: false, paramsOpt: { only: ['price_ohlc_rsi'], nmStat: 'x' } }), (e) => e.message === MSG_STAT.replace('opt.', 'opt.paramsOpt.')) //先於任何階段即拒, 名稱冠以該階段之選項名
                 let r2 = await pl2.prepare({ cache: false, paramsOpt: { only: ['price_ohlc_rsi'], nmScope: 'period' } })
                 assert.deepStrictEqual([r2.params.nmScope, r2.params.nmStat], ['period', 'meanStd'])
                 assert.deepStrictEqual([readMeta(pl2.cfg).nmScope, readMeta(pl2.cfg).nmStat], ['period', 'meanStd'])
@@ -1830,6 +1833,7 @@ describe('buildParams', function() {
             describe('定義自帶之nm於採用前檢查', function() {
 
                 //規格: 將凍結於meta/params.json者與讀回時同一檢查, 不合者以固定訊息拋出且不寫檔; keyIn不在定義之keysIn內之輸出(不計算、不經dataConvert檢核)亦同
+                let MSG_NM = 'invalid deal.nm: must be an object of { avg, std }'
                 let MSG_AVG = 'invalid deal.nm.avg: must be a finite number'
                 let MSG_STD = 'invalid deal.nm.std: must be a finite number greater than 0'
                 let bads = [
@@ -1846,6 +1850,10 @@ describe('buildParams', function() {
                     [{ avg: 1, std: '2' }, MSG_STD],
                     [{ avg: '1', std: '2' }, MSG_AVG],
                     [{ avg: '1', std: '2', byPeriod: { p1: { avg: 1, std: 2 } } }, MSG_AVG],
+                    //不為物件、缺avg或std、不是數值: 不當成未自帶而改由數據計算
+                    ...['x', 5, true, [], {}].map((v) => [v, MSG_NM]),
+                    ...[{ std: 2 }, { avg: null, std: 2 }, { avg: 'x', std: 2 }, { mean: 1, std: 2 }].map((v) => [v, MSG_AVG]),
+                    ...[{ avg: 1 }, { avg: 1, std: null }, { avg: 1, std: 'x' }].map((v) => [v, MSG_STD]),
                     ...[{ p1: { avg: '1', std: 2 } }, { p1: { avg: 1, std: '2' } }, { p1: { avg: 1, std: 2 }, p2: { avg: '0', std: '2' } }].map((v) => [{ avg: 1, std: 2, byPeriod: v }, MSG_BY_PERIOD]),
                 ]
                 let calcOwn = async (arr) => [{ period: 'p1', len: 1, vs: arr.map((v, i) => ({ time: v.time, X: Math.sin(i), Y: Math.cos(i) })) }]
@@ -1901,30 +1909,33 @@ describe('buildParams', function() {
                     }
                 })
 
-                it('讀回之meta所凍結者為數字字串(先前版本所寫)時照收, 其後各次執行照常; 同值由定義帶入者則拒絕', async function() {
+                it('讀回之meta所凍結者為數字字串(先前版本所寫)時照收, 其後各次執行照常; 同值由定義帶入者則拒絕, 不論該鍵是否已凍結', async function() {
                     let c = await mkRoot('nm-own-str')
                     let nmStr = { avg: '1', std: '2', byPeriod: { p1: { avg: '0', std: '5' } } }
                     let r = await buildParams(c, optOf('Open', { avg: 1, std: 2 }))
                     let fpMeta = path.resolve(c.fds.meta, 'params.json')
                     fs.writeFileSync(fpMeta, JSON.stringify({ ...r.meta, nm: { ...r.meta.nm, [nkOwn('Open')]: nmStr } }), 'utf8')
-                    for (let nm of [{ avg: 1, std: 2 }, nmStr]) { //已凍結者不檢查定義所帶之值
-                        let r2 = await buildParams(c, optOf('Open', nm))
-                        assert.deepStrictEqual([r2.nmComputed, r2.meta.nm[nkOwn('Open')]], [0, nmStr])
-                    }
+                    let r2 = await buildParams(c, optOf('Open', { avg: 1, std: 2 }))
+                    assert.deepStrictEqual([r2.nmComputed, r2.meta.nm[nkOwn('Open')]], [0, nmStr])
+                    let s0 = snapRoot(c)
+                    await assert.rejects(buildParams(c, optOf('Open', nmStr)), { message: MSG_AVG })
+                    assert.deepStrictEqual(snapRoot(c), s0)
                     await assert.rejects(buildParams(await mkRoot('nm-own-str2'), optOf('Open', nmStr)), { message: MSG_AVG })
                 })
 
-                it('meta已凍結者沿用凍結之值, 不採用亦不檢查定義所帶者; opt.recalibrate重算時採用故拒絕, 凍結之值與序列不變', async function() {
+                it('meta已凍結者沿用凍結之值, 不採用定義所帶者; 定義所帶者無效時不論有無凍結值、是否重算皆拒絕(TY6), 凍結之值與序列不變', async function() {
                     for (let keyIn of ['Close', 'Open']) {
                         let c = await mkRoot(`nm-own-had-${keyIn}`)
                         let good = { avg: 1, std: 2 }
                         let bad = { avg: 1, std: 0 }
                         await buildParams(c, optOf(keyIn, good))
-                        let r = await buildParams(c, optOf(keyIn, bad))
+                        let r = await buildParams(c, optOf(keyIn, { avg: 7, std: 9 }))
                         assert.deepStrictEqual([r.nmComputed, r.meta.nm[nkOwn(keyIn)]], [0, good], keyIn)
                         let s0 = snapRoot(c)
-                        await assert.rejects(buildParams(c, optOf(keyIn, bad, { recalibrate: true })), { message: MSG_STD }, keyIn)
-                        assert.deepStrictEqual(snapRoot(c), s0, keyIn)
+                        for (let ov of [{}, { recalibrate: true }]) {
+                            await assert.rejects(buildParams(c, optOf(keyIn, bad, ov)), { message: MSG_STD }, keyIn)
+                            assert.deepStrictEqual(snapRoot(c), s0, keyIn)
+                        }
                     }
                 })
 

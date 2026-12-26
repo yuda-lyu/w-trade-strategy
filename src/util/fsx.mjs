@@ -250,20 +250,23 @@ let isEmptyArrayJson = (fp) => {
 /**
  * 刪除資料夾內第1層內容解析後為長度0之陣列之json檔(例如無值之期所成之空序列檔)，其餘檔(非空陣列、非陣列、解析失敗、無法讀取、非json副檔名)與子資料夾一律不動
  *
+ * 刪除失敗者(權限、占用重試後仍失敗等)throw `invalid <name>: must allow writing files`(見removeFile；訊息不含路徑)
+ *
  * @function
  * @param {String} fd 輸入資料夾路徑字串
+ * @param {String} [name='folder'] 輸入訊息所用之名稱字串(程式常數，不含路徑)
  * @returns {Array} 回傳已刪除檔案之主檔名字串陣列(依listJsonKeys之次序)，資料夾不存在時回傳[]
  * @example
  * need test in nodejs.
  *
  * let keys = removeEmptyArrayJsons('./data/param')
  */
-let removeEmptyArrayJsons = (fd) => {
+let removeEmptyArrayJsons = (fd, name = 'folder') => {
     let removed = []
     for (let k of listJsonKeys(fd)) {
         let fp = path.resolve(fd, `${k}.json`)
         if (isEmptyArrayJson(fp)) {
-            fs.rmSync(fp)
+            removeFile(fp, name)
             removed.push(k)
         }
     }

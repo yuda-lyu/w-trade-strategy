@@ -14,8 +14,8 @@
  */
 let codeOf = (err) => {
     try {
-        let c = err.code
-        return typeof c === 'string' && c !== '' ? c : 'unknown'
+        let code = err.code
+        return typeof code === 'string' && code !== '' ? code : 'unknown'
     }
     catch (e) {
         return 'unknown'

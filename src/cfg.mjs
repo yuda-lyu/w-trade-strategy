@@ -17,6 +17,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import pathOptOf, { chkPathStr } from './util/chkPath.mjs'
 import { chkWallClockBound } from './util/wallClock.mjs'
+import { optObj, optTime, readerOfNested } from './util/readOpt.mjs'
 
 
 /**
@@ -88,6 +89,14 @@ let CFG_KEYS = Object.freeze([
  * @type {Array}
  */
 let DERIVED_KEYS = Object.freeze(['keyOhlc', 'keyIndex'])
+
+
+//巢狀設定之可用鍵, 不在此者拋錯(同頂層之CFG_KEYS); 新增讀取處須同步列入. cfg.fds者為FDS
+let SOURCE_KEYS = ['price', 'index']
+let TRAIN_KEYS = ['timeStart', 'timeEnd', 'timeEndByMode']
+let MODES = ['long', 'short']
+let SETTINGS_KEYS = ['uIni', 'uTrade', 'rFee', 'unit']
+let UNIT_KEYS = ['rule', 'buffer', 'units']
 
 
 /**
@@ -163,8 +172,8 @@ let toNumericUnit = (unit, name = 'unit') => {
  * 正規化基礎單位選項(下單之基礎單位 = 交易所之最小可下單數量)
  *
  * unit為一般物件{rule,buffer,units}：rule為交易規則{stepSize,minQty,minNotional}(各為有效數字或數字字串且大於0)，且須另記asOf(查得之時刻)與source(來源)兩個非空字串；buffer為非負數、null或未給為0.1，units為正整數、null或未給為1(介面同w-trade-backtest之settings.unit，>=1.1.40)
- * 有效性由w-trade-backtest之buildBaseUnitNotional判定(與回測各路徑檢測settings.unit者同一函數；須為一般物件，並以價格1試算一次)，不另加型別限制；通過後回傳之副本把rule三欄與buffer之數字字串轉為數值、units轉為整數(落地皆為數值，轉換前後buildBaseUnitNotional之key相同)，buffer與units為null或未給時補預設(不寫入null；策略檔因此記錄實際採用之緩衝與單位數)，asOf、source與其他欄位原樣複製，不改呼叫端之物件
- * unit非物件、rule非物件、asOf或source非非空字串、或buildBaseUnitNotional拋錯時throw(訊息為`invalid ${name}...: must be ...`，以`invalid ${name}`起頭，不含輸入值)
+ * 有效性由w-trade-backtest之buildBaseUnitNotional判定(與回測各路徑檢測settings.unit者同一函數；須為一般物件，並以價格1試算一次)，不另加型別限制；通過後回傳之副本把rule三欄與buffer之數字字串轉為數值、units轉為整數(落地皆為數值，轉換前後buildBaseUnitNotional之key相同)，buffer與units為null或未給時補預設(不寫入null；策略檔因此記錄實際採用之緩衝與單位數)，asOf、source與rule內之其他欄位原樣複製，不改呼叫端之物件
+ * unit非物件、rule非物件、asOf或source非非空字串、或buildBaseUnitNotional拋錯時throw(訊息為`invalid ${name}...: must be ...`，以`invalid ${name}`起頭，不含輸入值)；unit含rule、buffer、units以外之鍵時throw `invalid ${name}: must only have keys rule, buffer, units`(rule內之其他欄位為紀錄用，照收)
  *
  * @function
  * @param {Object} unit 輸入基礎單位選項物件{rule,buffer,units}
@@ -178,6 +187,9 @@ let toNumericUnit = (unit, name = 'unit') => {
  *
  */
 let normalizeUnit = (unit, name = 'unit') => {
+    if (isPlainObj(unit)) { //非一般物件者由toNumericUnit拒絕
+        readerOfNested(unit, name, UNIT_KEYS) //打錯buffer、units即悄悄改用預設而下單數量不同
+    }
     let u = toNumericUnit(unit, name)
     for (let k of ['asOf', 'source']) {
         if (!isestr(u.rule[k])) {
@@ -255,7 +267,9 @@ let rawKeyOf = (cfg) => {
  * train為訓練期{timeStart,timeEnd[,timeEndByMode:{long,short}]}, 為最佳化求解與普測之評估區間; timeEnd(與timeEndByMode)為最後一根納入之K線之開盤時刻(該根整根納入; 每根1日而期間止於D日00:00者應寫D−1日00:00); 未給時僅能執行數據與參數階段
  * 牆鐘界線(dayStart之00:00〔抓取起點，亦為timeBegin未給時之預設；恆檢〕、給了之timeBegin、train之timeStart、timeEnd、timeEndByMode；各於其格式檢核通過後立即檢)落在timeZone之空窗(日光節約開始等不存在之牆鐘)或重複之小時(日光節約結束等對應兩個時刻之牆鐘)即throw `invalid <cfg.timeBegin|cfg.dayStart|cfg.train.timeStart|cfg.train.timeEnd|cfg.train.timeEndByMode.long|cfg.train.timeEndByMode.short>: must not be in a skipped or repeated hour of cfg.timeZone`(不含輸入值；判定見util/wallClock.mjs之wallClockKindOf)；無日光節約之時區(UTC、1980年以後之Asia/Taipei)不受影響；timeZone無效者不在此檢(由各階段建立時間函數處拋)
  * settings為策略之資金與手續費(預設{uIni:1000,uTrade:1,rFee:0.0005}); 可另給unit(基礎單位{rule,buffer,units}, 見normalizeUnit; rule須記asOf與source), 給予時普測、求解與策略庫重算之每單名義依基礎單位, uIni為研究用本金(須為有效正數, 數字或數字字串, 通過即轉為數值; 只作策略庫重算統計超過者之基準, 只列不判, 普測與求解不以之判定), unit內之數字字串亦轉為數值後落地, unit隨策略檔落地; 未給unit時行為不變(uIni等設定原樣)
- * cfg之鍵只認CFG_KEYS，打錯之鍵拋錯(靜默接受會使正名鍵維持預設而無人察覺)；cfg須為一般物件(陣列、Date、Map、類別實例皆拒，throw `invalid cfg`)，頂層之鍵只讀其自有屬性(繼承而來之鍵不讀；巢狀之train、train.timeEndByMode、fds內之鍵維持原讀法，不在此限)
+ * cfg之鍵只認CFG_KEYS，打錯之鍵拋錯(靜默接受會使正名鍵維持預設而無人察覺)；cfg須為一般物件(陣列、Date、Map、類別實例皆拒，throw `invalid cfg`)，只讀其自有屬性(繼承而來之鍵不讀)
+ * 巢狀設定亦只認已知之鍵：settings為uIni、uTrade、rFee、unit(其內為rule、buffer、units；rule可另記其他欄位)，train為timeStart、timeEnd、timeEndByMode(其內為long、short)，fds為FDS所列者，source為物件時為price、index；含其他鍵即throw `invalid cfg.<名稱>: must only have keys <可用之鍵>`(不列傳入之鍵名)，給了而非一般物件即throw(settings、fds、train.timeEndByMode之訊息為`invalid cfg.<名稱>: must be an object`)。原本: 不認得之鍵與非物件者靜默忽略而改用預設(如settings.rfee使手續費維持0.0005、fds.stratgies使策略庫寫到預設位置); 現在: 拒收; 使用方須配合: 更正鍵名，附記用之欄位移出cfg
+ * train.timeEndByMode.long、short給了(非undefined、null)而非有效時間字串(含空字串)即throw `invalid cfg.train.timeEndByMode.<long|short>: must be a time string 'YYYY-MM-DDTHH:mm:ss'`(原本非字串與空字串者靜默改用train.timeEnd)
  * 決定資料口徑之鍵嚴格讀取(輸入參數之檢測機制K3例外): dayStart(須為有效日期字串'YYYY-MM-DD')、timeBegin(須為有效時間字串'YYYY-MM-DDTHH:mm:ss')、useIndex(須為布林)、timeZone(須為非空字串)給了(非undefined、null)而不合即throw `invalid cfg.<鍵>: must be <描述>`(不含輸入值)，未給取預設。原本: 靜默改用預設(如dayStart:'2021/05/01'或'2022-02-30'得'2020-01-01'、useIndex:'false'得true、timeZone非字串得'Asia/Taipei'); 不足: 使用者以為已指定而資料口徑悄悄不同; 現在: 拒收; 使用方須配合: 給了者須為有效值，不指定請省略該鍵或給null(空字串不再視為未給)
  * root、name、symbol、interval無效之訊息改為不含輸入值之固定詞彙(`invalid cfg.root: must be a folder path string`、`invalid cfg.<name|symbol|interval>: must be a non-empty string`、`invalid cfg.interval: must be one of <內建週期> unless cfg.intervalSec is given`，train之時間字串同，原本回顯輸入值於括號內，Symbol等值使訊息組裝本身拋TypeError)，使用方比對訊息字串者須配合
  * 路徑: root須為資料夾路徑字串；fds各鍵未給(undefined、null或空字串)取root下之同名子夾；root與fds各鍵給了而非字串即throw `invalid cfg.<root|fds.<鍵>>: must be a folder path string`，含NUL字元即throw `invalid cfg.<root|fds.<鍵>>: must not contain a NUL character`(訊息不含輸入值)
@@ -280,7 +294,7 @@ let normalizeCfg = (cfg = {}) => {
         throw new Error(`invalid cfg`)
     }
 
-    //rd, cfg各鍵之讀取(只讀自有屬性、每鍵只取一次; 讀取拋錯者視為未給, 嚴格鍵另拋錯)
+    //rd, cfg各鍵之讀取(只讀自有屬性、每鍵只取一次)
     let rd = getOptReader('w-trade-strategy normalizeCfg', cfg)
 
     //strictOf, 嚴格讀取之鍵(K3例外: 決定資料口徑之鍵): 未給(undefined、null)回傳undefined, 給了而不合ok或讀取拋錯即拋固定訊息(V19, 不含輸入值); 訊息以cfg.為首(getOptReader之rd.strict訊息固定以opt.為首, 不適用)
@@ -295,6 +309,9 @@ let normalizeCfg = (cfg = {}) => {
         }
         return v
     }
+
+    //givenOf, 選填而其值另行檢核之鍵: 未給回傳null, 讀取拋錯者不當成未給
+    let givenOf = (key) => strictOf(key, () => true, 'readable') ?? null
 
     //keys, 不認得之鍵即拋錯(已正規化之cfg再傳入時, 其衍生鍵略過不計, 使normalizeCfg可重入)
     let unknown = Object.keys(cfg).filter((k) => !CFG_KEYS.includes(k) && !DERIVED_KEYS.includes(k))
@@ -322,10 +339,10 @@ let normalizeCfg = (cfg = {}) => {
     if (!isestr(interval)) {
         throw new Error(`invalid cfg.interval: must be a non-empty string`)
     }
-    let isec = intervalSec(interval, rd.read('intervalSec') ?? null)
+    let isec = intervalSec(interval, givenOf('intervalSec'))
 
     //timeBasis, 時間口徑(給予時以回測套件之parseBarTime檢核, 與回測各路徑同一函數; 'span'須有intervalSec, 此處恆有); 未給(含null)為null, 不出現於回傳
-    let timeBasis = rd.read('timeBasis') ?? null
+    let timeBasis = givenOf('timeBasis')
     if (timeBasis !== null) {
         timeBasis = parseBarTime({ intervalSec: isec, timeBasis }, 'cfg').timeBasis
     }
@@ -334,9 +351,12 @@ let normalizeCfg = (cfg = {}) => {
     let timeZone = strictOf('timeZone', isestr, 'a non-empty string') ?? 'Asia/Taipei'
 
     //source
-    let source = rd.read('source') ?? 'binance'
+    let source = givenOf('source') ?? 'binance'
     if (source !== 'binance' && !iseobj(source)) {
         throw new Error(`invalid cfg.source, 須為'binance'或{price,index}`)
+    }
+    if (source !== 'binance') {
+        readerOfNested(source, 'cfg.source', SOURCE_KEYS)
     }
     if (iseobj(source) && source.price === undefined) {
         throw new Error(`invalid cfg.source.price, 外部數據須提供price(K線陣列或回傳K線陣列之函數)`)
@@ -368,7 +388,7 @@ let normalizeCfg = (cfg = {}) => {
 
     //aggregateFrom, 幣安下載之取得方式(轉傳w-dwdata-binance之opt.aggregateFrom: 'none'、'auto'或基底週期鍵); 只用於source為'binance', 未給(含null)不出現於回傳(由下載套件依週期鍵決定預設)
     //  interval為下載套件之週期鍵(或給了aggregateFrom)者, 以其getIntervalPlan(不連網)先行檢核aggregateFrom與timeZone(須合併時須為固定偏移), 無效即throw(訊息原樣), 先於任何連網、建夾、寫檔
-    let aggregateFrom = rd.read('aggregateFrom') ?? null
+    let aggregateFrom = givenOf('aggregateFrom')
     if (aggregateFrom !== null && source !== 'binance') {
         throw new Error(`invalid cfg.aggregateFrom: must be used with cfg.source 'binance'`)
     }
@@ -377,13 +397,14 @@ let normalizeCfg = (cfg = {}) => {
     }
 
     //train
-    let train = rd.read('train') ?? null
+    let train = givenOf('train')
     if (train !== null) {
         if (!iseobj(train)) {
             throw new Error(`invalid cfg.train`)
         }
-        let ts = get(train, 'timeStart', '')
-        let te = get(train, 'timeEnd', '')
+        let rdTrain = readerOfNested(train, 'cfg.train', TRAIN_KEYS)
+        let ts = rdTrain.read('timeStart')
+        let te = rdTrain.read('timeEnd')
         if (!istime(ts)) {
             throw new Error(`invalid cfg.train.timeStart: must be a time string 'YYYY-MM-DDTHH:mm:ss'`) //不回顯輸入值(K9)
         }
@@ -395,18 +416,13 @@ let normalizeCfg = (cfg = {}) => {
         if (!(ts < te)) {
             throw new Error(`invalid cfg.train.timeStart: must be earlier than cfg.train.timeEnd`)
         }
-        let tebm = get(train, 'timeEndByMode', null)
+        let rdByMode = readerOfNested(optObj(rdTrain, 'timeEndByMode'), 'cfg.train.timeEndByMode', MODES)
         let timeEndByMode = {}
-        if (iseobj(tebm)) {
-            for (let mode of ['long', 'short']) {
-                let t = get(tebm, mode, '')
-                if (isestr(t)) {
-                    if (!istime(t)) {
-                        throw new Error(`invalid cfg.train.timeEndByMode.${mode}: must be a time string 'YYYY-MM-DDTHH:mm:ss'`)
-                    }
-                    chkWallClockBound(t, timeZone, `cfg.train.timeEndByMode.${mode}`)
-                    timeEndByMode[mode] = t
-                }
+        for (let mode of MODES) {
+            let t = optTime(rdByMode, mode)
+            if (t !== null) {
+                chkWallClockBound(t, timeZone, `cfg.train.timeEndByMode.${mode}`)
+                timeEndByMode[mode] = t
             }
         }
         train = { timeStart: ts, timeEnd: te, timeEndByMode }
@@ -416,18 +432,21 @@ let normalizeCfg = (cfg = {}) => {
     }
 
     //fds
+    let rdFds = readerOfNested(strictOf('fds', isPlainObj, 'an object'), 'cfg.fds', FDS)
     let fds = {}
     for (let k of FDS) {
-        let fd = pathOptOf(get(cfg, `fds.${k}`, ''), `cfg.fds.${k}`)
+        let fd = pathOptOf(rdFds.strict(k, null, () => true, 'a folder path string'), `cfg.fds.${k}`)
         fds[k] = fd !== null ? path.resolve(fd) : path.resolve(root, k)
     }
 
     //settings, 策略之資金與手續費(與使用端既有管線一致: uIni 1000、uTrade 1、rFee 0.0005)
+    let settingsGiven = strictOf('settings', isPlainObj, 'an object')
+    readerOfNested(settingsGiven, 'cfg.settings', SETTINGS_KEYS)
     let settings = {
         uIni: 1000,
         uTrade: 1,
         rFee: 0.0005,
-        ...(iseobj(get(cfg, 'settings')) ? cfg.settings : {}),
+        ...settingsGiven,
     }
 
     //settings.unit, 基礎單位(下單之基礎單位 = 交易所之最小可下單數量), 給予時正規化(數字字串轉為數值)並檢查研究用本金uIni(有效正數, 數字或數字字串, 通過即轉為數值; 檢測之值即使用之值); 未給或為null時視同未給(原樣保留, 各階段以是否為物件判定)

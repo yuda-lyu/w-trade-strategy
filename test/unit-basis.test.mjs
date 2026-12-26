@@ -185,7 +185,7 @@ describe('basis(工作根之口徑標記)', function() {
         await pl.solve({ ...quick, mode: 'long', ...untilOne })
         assert.ok(nJson(pl.cfg.fds.strategies) > 0)
         assert.strictEqual(hasMk(pl), false)
-        assert.deepStrictEqual(fs.readdirSync(pl.cfg.fds.meta).sort(), ['cache.json', 'ohlc.json', 'params.json'])
+        assert.deepStrictEqual(fs.readdirSync(pl.cfg.fds.meta).sort(), ['cache.json', 'ohlc.json', 'params.json', 'paramsSource.json'])
     })
 
     it('日線之新工作根: buildParams寫標記(含utcOffsets、aggregateBase、dayStart); 首次求解於首個策略存檔之前補記solve; 其後同口徑之各階段照常', async function() {

@@ -3,10 +3,8 @@ import get from 'lodash-es/get.js'
 import map from 'lodash-es/map.js'
 import sample from 'lodash-es/sample.js'
 import isestr from 'wsemi/src/isestr.mjs'
-import isearr from 'wsemi/src/isearr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
-import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isobj from 'wsemi/src/isobj.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
@@ -19,8 +17,10 @@ import makeFastEngine from './fastEngine.mjs'
 import { filterKeysCloseOnly } from '../params/keysCloseOnly.mjs'
 import { makeOtt } from '../util/ott.mjs'
 import { ensureFolder } from '../util/fsx.mjs'
-import pathOptOf from '../util/chkPath.mjs'
+import { optBol, optFun, optObj, optPath } from '../util/readOpt.mjs'
 import { barTimeOf } from '../cfg.mjs'
+import { chkOhlcDone } from '../data/readOhlc.mjs'
+import { chkParams } from '../params/paramsState.mjs'
 import { basisPendingOf, commitBasis } from '../util/basis.mjs'
 
 
@@ -37,6 +37,38 @@ let COMPS_ALL = [
     '2,1,1', '3,1,1', '4,1,1',
     '2,2,1', '3,2,1', '4,2,1',
 ]
+
+
+/**
+ * 評估核心(opt.engine)之允許值: 'fast'(加速評估核心，存檔前官方重跑)、'full'(全程官方runStrategy)
+ *
+ * @type {Array}
+ */
+let ENGINES = Object.freeze(['fast', 'full'])
+
+
+/**
+ * 交易方向(opt.mode)之允許值
+ *
+ * @type {Array}
+ */
+let SOLVE_MODES = Object.freeze(['long', 'short'])
+
+
+/**
+ * 最佳化演算法(opt.methodOml與opt.oml.methodOml)之允許值(同w-trade-solve之estimKeys；其對不屬此列者靜默改用'PSO'，故於本套件先檢)
+ *
+ * @type {Array}
+ */
+let METHODS_OML = Object.freeze(['RGA', 'DE', 'HS', 'PSO', 'ACO'])
+
+
+/**
+ * solve之opt內允許為函數之事件欄位(其餘函數欄位於workers>0時不可用)
+ *
+ * @type {Array}
+ */
+let EVENT_KEYS = Object.freeze(['onReady', 'onRound', 'onCandidate', 'onProgress', 'onError', 'shouldStop', 'gate'])
 
 
 /**
@@ -120,6 +152,7 @@ let keysOfProvider = new WeakMap()
 /**
  * 準備求解環境(每個程序/worker一次): 剔除訓練期內無數據之因子、分類與過濾因子key、決定可用之指標組成、建立評估核心
  *
+ * 選項之檢核(見readSolveOpt)先於cfg.train、K線檔與因子夾之檢查，皆先於建夾與讀取序列檔；K線檔或因子夾不是完整之輸出、因子所依據之K線檔已更換者throw(見readOhlc.mjs之chkOhlcDone與paramsState.mjs之chkParams)
  * counts另含noData(訓練期內無數據而剔除之因子數)
  * provideData為剔除無數據因子時所建之序列提供者(w-data-tdprovide，以cfg.fds.ohlc、cfg.fds.param建立)，fdsData為建立時之{ohlc,param}：runRound於cfg.fds與之相同時以opt.provideData交給w-trade-solve，各輪共用(序列檔於本程序只讀一次，各時間窗之序列只篩一次)；序列檔於求解期間須不變，準備後新增之因子檔不挑用
  *
@@ -135,21 +168,24 @@ let keysOfProvider = new WeakMap()
  */
 let prepareSolve = async (cfg, opt = {}) => {
 
+    //so, 求解選項(給了而無效即拋錯, 先於建夾與讀檔; 見readSolveOpt)
+    let so = readSolveOpt(opt)
+
     if (!cfg.train) {
         throw new Error(`cfg.train未給, 求解須指定訓練期`)
     }
 
-    //oml, 不得含非演算法設定之鍵(先於建夾)
-    chkOml(opt)
-
     //fdStrategies
-    let vSt = pathOptOf(get(opt, 'fdStrategies'), 'opt.fdStrategies')
-    let fdStrategies = vSt !== null ? path.resolve(vSt) : cfg.fds.strategies
+    let fdStrategies = so.fdStrategies !== null ? path.resolve(so.fdStrategies) : cfg.fds.strategies
 
     //ott, 時間函數(cfg.timeZone無效即拋, 先於建夾與讀檔)
     let ott = makeOtt(cfg.timeZone)
 
-    ensureFolder(fdStrategies, vSt !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
+    //check, K線檔與因子夾須為完整且相符之輸出(先於建夾)
+    chkOhlcDone(cfg)
+    chkParams(cfg)
+
+    ensureFolder(fdStrategies, so.fdStrategies !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
 
     //keysNoData, 訓練期(各方向終點取最早者)內無數據之因子: 長期別之指標(根數多者, 如根數180之adx; 根數為本, 其時間跨度隨每根時長而變)之序列起點可能晚於訓練期終點,
     //  w-data-tdprovide對區間內無資料之key會throw, 隨機挑到即整輪失敗, 故於準備期算出並由下列過濾函數剔除(estimPicks自列全部key, 須經過濾函數才生效)
@@ -168,20 +204,18 @@ let prepareSolve = async (cfg, opt = {}) => {
     let noData = new Set(keysNoData)
 
     //filters, 三類各一個過濾函數(交給estimPicks): 先剔除無數據者, 再套使用者函數或closeOnly
-    let closeOnly = get(opt, 'closeOnly', false) === true
-    let fnOf = (k) => {
-        let f = get(opt, k, null)
-        if (!isfun(f) && closeOnly) {
+    let fnOf = (f) => {
+        if (f === null && so.closeOnly) {
             f = filterKeysCloseOnly
         }
         return async (keys) => {
             let ks = keys.filter((key) => !noData.has(key))
-            return isfun(f) ? await f(ks) : ks
+            return f !== null ? await f(ks) : ks
         }
     }
-    let fnNorm = fnOf('funFilterKeysNorm')
-    let fnIndex = fnOf('funFilterKeysIndex')
-    let fnVolumn = fnOf('funFilterKeysVolumn')
+    let fnNorm = fnOf(so.funFilterKeysNorm)
+    let fnIndex = fnOf(so.funFilterKeysIndex)
+    let fnVolumn = fnOf(so.funFilterKeysVolumn)
 
     //counts, 過濾後各類因子數
     let cls = classifyKeys(keysAll)
@@ -191,18 +225,14 @@ let prepareSolve = async (cfg, opt = {}) => {
     let counts = { norm: cls.keysNorm.length, index: cls.keysIndex.length, volumn: cls.keysVolumn.length, noData: keysNoData.length }
 
     //comps
-    let compsIn = get(opt, 'comps', null)
-    let compsList = isearr(compsIn) ? compsIn : (isestr(compsIn) ? [compsIn] : COMPS_ALL)
-    for (let c of compsList) {
-        parseComps(c)
-    }
+    let compsList = so.comps
     let comps = allowedComps(counts, compsList)
     if (comps.length === 0) {
         throw new Error(`無可用之指標組成: 各類因子數 norm ${counts.norm}, index ${counts.index}, volumn ${counts.volumn}; 候選組成 ${JSON.stringify(compsList)}`)
     }
 
     //engine
-    let engine = get(opt, 'engine', 'fast') === 'full' ? 'full' : 'fast'
+    let engine = so.engine
     let fast = engine === 'fast' ? makeFastEngine() : null
 
     return {
@@ -253,28 +283,36 @@ let OML_RESERVED_KEYS = Object.freeze(['useRunStrategyBeforeSave', 'funRunStrate
 /**
  * 取轉傳w-trade-solve之存檔門檻: thNumTrade、thRWin、thREquivalentCumuProfitOrLossFinalNormYear與其別名thEqYr(兩者皆給時以thEqYr為準)
  *
- * 值須為有限數值(數字字串轉為數值後轉傳，檢測之值即使用之值)；無效(Infinity、'Infinity'、'0x10'、'1e400'、NaN、非數值)視為未給而不含該鍵(原本以isnum收之並以原值轉傳，使存檔門檻成為Infinity或字串；使用方須配合: 以Infinity表全部不存檔者改傳極大有限數值)
+ * 值須為有限數值(數字字串轉為數值後轉傳，檢測之值即使用之值)，未給(undefined、null)者不含該鍵；給了而無效(Infinity、'Infinity'、'0x10'、'1e400'、NaN、非數值)者throw `invalid opt.<鍵>: must be a finite number`(原本: 視為未給，以預設門檻存檔；使用方須配合: 以Infinity表全部不存檔者改傳極大有限數值)
  *
  * @function
- * @param {Object} opt 輸入求解設定物件(非一般物件視為皆未給)
- * @returns {Object} 回傳只含有效鍵之物件
+ * @param {Object} opt 輸入求解設定物件；給了而非一般物件者throw `invalid opt: must be a readable object`
+ * @returns {Object} 回傳只含已給之鍵之物件
  * @example
  *
- * console.log(JSON.stringify(thOptsOf({ thNumTrade: '5', thRWin: 'Infinity', thEqYr: 0.1 })))
+ * console.log(JSON.stringify(thOptsOf({ thNumTrade: '5', thEqYr: 0.1 })))
  * // => {"thNumTrade":5,"thREquivalentCumuProfitOrLossFinalNormYear":0.1}
+ *
+ * try {
+ *     thOptsOf({ thRWin: 'Infinity' })
+ * }
+ * catch (err) {
+ *     console.log(err.message)
+ * }
+ * // => invalid opt.thRWin: must be a finite number
  *
  */
 let thOptsOf = (opt) => {
     let rd = getOptReader('w-trade-strategy runRound', opt)
     let o = {}
     for (let k of ['thNumTrade', 'thRWin', 'thREquivalentCumuProfitOrLossFinalNormYear']) {
-        let v = rd.num(k, undefined, {}, 'a finite number')
-        if (v !== undefined) {
+        let v = rd.strictNum(k, null, {}, 'a finite number')
+        if (v !== null) {
             o[k] = v
         }
     }
-    let thEqYr = rd.num('thEqYr', undefined, {}, 'a finite number')
-    if (thEqYr !== undefined) {
+    let thEqYr = rd.strictNum('thEqYr', null, {}, 'a finite number')
+    if (thEqYr !== null) {
         o.thREquivalentCumuProfitOrLossFinalNormYear = thEqYr //別名: 最低等效年化(比例, 如0.15)
     }
     return o
@@ -282,24 +320,63 @@ let thOptsOf = (opt) => {
 
 
 /**
- * 取opt.oml(最佳化演算法設定): 為一般物件(isPlainObj)者回傳之，其餘(未給、null、陣列、Date、Map、類別實例等)為null
+ * 取求解之併行數與停止條件數值: workers(非負整數, 0為本程序內循序)、maxStrategies、maxRounds、maxTimeMs(有限數值; 0與負值不設該停止條件)、maxRoundsPerWorker(整數; 0與負值為不限)
+ *
+ * 數字字串轉為數值(檢測之值即使用之值)，未給(undefined、null)為0；給了而無效(Infinity、'Infinity'、'0x10'、NaN、非數值，workers另含負值與小數，maxRoundsPerWorker另含小數)者throw固定訊息(原本: 視為未給，停止條件無效者求解不會停止；maxRoundsPerWorker之數字字串視為不限)
+ *
+ * @function
+ * @param {Object} opt 輸入求解設定物件；給了而非一般物件者throw `invalid opt: must be a readable object`
+ * @returns {Object} 回傳{workers,maxStrategies,maxRounds,maxTimeMs,maxRoundsPerWorker}，值皆為數值
+ * @example
+ *
+ * console.log(JSON.stringify(limitsOf({ workers: '2', maxTimeMs: 5000 })))
+ * // => {"workers":2,"maxStrategies":0,"maxRounds":0,"maxTimeMs":5000,"maxRoundsPerWorker":0}
+ *
+ * try {
+ *     limitsOf({ maxRounds: 'Infinity' })
+ * }
+ * catch (err) {
+ *     console.log(err.message)
+ * }
+ * // => invalid opt.maxRounds: must be a finite number
+ *
+ */
+let limitsOf = (opt) => {
+    let rd = getOptReader('w-trade-strategy createSolver', opt)
+    return {
+        workers: rd.strictInt('workers', 0, { min: 0 }, 'a non-negative integer'),
+        maxStrategies: rd.strictNum('maxStrategies', 0, {}, 'a finite number'),
+        maxRounds: rd.strictNum('maxRounds', 0, {}, 'a finite number'),
+        maxTimeMs: rd.strictNum('maxTimeMs', 0, {}, 'a finite number'),
+        maxRoundsPerWorker: rd.strictInt('maxRoundsPerWorker', 0, {}, 'an integer'),
+    }
+}
+
+
+/**
+ * 取opt.oml(最佳化演算法設定): 須為一般物件，未給(undefined、null)為null
  *
  * 檢測(chkOml)、與opt.seed或opt.random之衝突檢查、攤平三處共用，使被檢者即被攤平者
- * 原本: 只排除null與非物件，陣列、Date、Map與類別實例仍被檢查並以其自有屬性攤平；現在: 視為未給；使用方須配合: 最佳化演算法設定須以一般物件給
+ * 原本: 給了而非一般物件(陣列、Date、Map、類別實例等)者視為未給，以預設之演算法設定求解；現在: throw `invalid opt.oml: must be an object`；使用方須配合: 最佳化演算法設定須以一般物件給
  *
  * @function
  * @param {Object} opt 輸入求解設定物件
  * @returns {Object|null} 回傳oml之一般物件或null
  * @example
  *
- * console.log(omlOf({ oml: { Np: 20 } }), omlOf({ oml: [1] }), omlOf({}))
- * // => { Np: 20 } null null
+ * console.log(omlOf({ oml: { Np: 20 } }), omlOf({}))
+ * // => { Np: 20 } null
+ *
+ * try {
+ *     omlOf({ oml: [1] })
+ * }
+ * catch (err) {
+ *     console.log(err.message)
+ * }
+ * // => invalid opt.oml: must be an object
  *
  */
-let omlOf = (opt) => {
-    let oml = get(opt, 'oml', null)
-    return isPlainObj(oml) ? oml : null
-}
+let omlOf = (opt) => optObj(getOptReader('w-trade-strategy solve', opt), 'oml')
 
 
 /**
@@ -309,7 +386,7 @@ let omlOf = (opt) => {
  *
  * oml之鍵於攤平時會覆寫轉傳給w-trade-solve之同名口徑(thsCond、levelNumTradeBounds、intervalSec、timeBasis)，而工作根之口徑標記只記opt.<鍵>之值，故含口徑鍵者可繞過標記；含者即throw `invalid opt.oml.<鍵>: must be given as opt.<鍵>`(固定訊息，不含輸入值)，口徑鍵一律以opt.<鍵>給(intervalSec、timeBasis由cfg決定)；OML_OPT_KEYS所列者同此訊息
  * 含求解器保留之鍵(useRunStrategyBeforeSave、funRunStrategyCustomBeforeSave: 存檔前官方重跑與口徑標記之寫入皆經此回呼，覆寫者使策略於無標記且未經官方重跑下存檔; provideData: 決定回測所讀之序列，覆寫者使求解讀cfg.fds以外之序列; 其餘見OML_RESERVED_KEYS)者即throw `invalid opt.oml.<鍵>: must not be given (reserved by the solver)`
- * oml為null、未給或非一般物件者不檢，亦不攤平(以omlOf取之：原本只排除null與非物件，陣列、Date、Map與類別實例仍被檢查並以其自有屬性攤平；現在這些視為未給；使用方須配合: 最佳化演算法設定須以一般物件給)
+ * oml未給或為null者不檢；給了而非一般物件者throw(以omlOf取之)
  *
  * @function
  * @param {Object} opt 輸入求解設定物件
@@ -341,6 +418,90 @@ let chkOml = (opt) => {
 
 
 /**
+ * 讀取並檢測求解之全部選項(createSolver、prepareSolve、runRound共用，故三者之檢查次序與訊息相同，皆先於建夾、讀檔、寫檔與任何取值)；給了而無效者throw固定訊息(不含輸入值)，undefined與null為未給
+ *
+ * 原本: engine不為'full'即'fast'、mode不為'long'或'short'即每輪隨機、comps為空陣列或非字串即用全部組成、closeOnly不為true即不限制因子、methodOml無效即由w-trade-solve改用'PSO'，停止條件與存檔門檻無效者視為未給，事件回呼、shouldStop與gate不是函數者不呼叫，誤打者以他種設定求解而不報錯；
+ * 現在: 皆拋錯；
+ * 使用方須配合: 不指定者不給該鍵(或給null)，不以空字串、空陣列、Infinity表未給。
+ *
+ * engine、mode、methodOml(opt.oml亦可給methodOml，兩者皆給時以opt.oml者為準)須為ENGINES、SOLVE_MODES、METHODS_OML之一；closeOnly、useShowLog須為布林；三個過濾函數與EVENT_KEYS所列者須為函數；comps須為非空字串或其組成之非空陣列(逐一經parseComps檢測)，未給為COMPS_ALL；存檔門檻見thOptsOf，併行數與停止條件見limitsOf，種子見chkSeed；seed、random與opt.oml.random不得同時給
+ * 不檢測者: thsTp、thsSl、thsCond、levelNumTradeBounds(原樣轉傳w-trade-solve，有效性與訊息由其決定；其未提供單獨之檢測函數，故無效者於首輪才拋錯)
+ *
+ * @function
+ * @param {Object} [opt={}] 輸入求解設定物件(見solve)；給了而不是一般物件者throw `invalid opt: must be a readable object`
+ * @returns {Object} 回傳{engine,mode,methodOml,closeOnly,comps,funFilterKeysNorm,funFilterKeysIndex,funFilterKeysVolumn,ths,seed,random,limits,events,useShowLog,fdStrategies}，mode、過濾函數、seed、random與fdStrategies未給時為null，comps為組成字串陣列，ths、limits見thOptsOf、limitsOf，events為{<EVENT_KEYS之鍵>:函數或null}
+ * @example
+ *
+ * let so = readSolveOpt({ mode: 'long', comps: '2,1,0' })
+ * console.log(so.engine, so.mode, so.methodOml, so.closeOnly, so.comps)
+ * // => fast long RGA false [ '2,1,0' ]
+ *
+ * try {
+ *     readSolveOpt({ engine: 'Full' })
+ * }
+ * catch (err) {
+ *     console.log(err.message)
+ * }
+ * // => invalid opt.engine: must be one of 'fast', 'full'
+ *
+ */
+let readSolveOpt = (opt = {}) => {
+    let rd = getOptReader('w-trade-strategy solve', opt)
+    rd.assertOpt()
+
+    //oml, 不得含非演算法設定之鍵
+    chkOml(opt)
+
+    //methodOml, opt.oml內者優先(攤平時覆寫)
+    let methodOml = rd.strictEnum('methodOml', 'RGA', METHODS_OML)
+    let oml = omlOf(opt)
+    if (oml !== null) {
+        methodOml = getOptReader('w-trade-strategy solve', oml, { name: 'opt.oml' }).strictEnum('methodOml', methodOml, METHODS_OML)
+    }
+
+    //comps, 空陣列與空字串不得當成全部組成
+    let comps = rd.strict('comps', COMPS_ALL, (v) => isestr(v) || (Array.isArray(v) && v.length > 0 && Array.from(v).every((c) => isestr(c))), 'a non-empty string or a non-empty array of them')
+    comps = isestr(comps) ? [comps] : [...comps]
+    for (let c of comps) {
+        parseComps(c)
+    }
+
+    let so = {
+        engine: rd.strictEnum('engine', 'fast', ENGINES),
+        mode: rd.strictEnum('mode', null, SOLVE_MODES),
+        methodOml,
+        closeOnly: optBol(rd, 'closeOnly', false),
+        comps,
+        funFilterKeysNorm: optFun(rd, 'funFilterKeysNorm'),
+        funFilterKeysIndex: optFun(rd, 'funFilterKeysIndex'),
+        funFilterKeysVolumn: optFun(rd, 'funFilterKeysVolumn'),
+        ths: thOptsOf(opt),
+    }
+
+    //seed, random, 皆驅動w-trade-solve之隨機取值, 不得與opt.oml.random(含鍵即算)同時給; seed由createSolver逐輪導出為random, random供直接呼叫runRound者自給
+    so.seed = chkSeed(rd.strict('seed', null, () => true, 'a string or a valid number'))
+    so.random = optFun(rd, 'random')
+    if (oml !== null && Object.keys(oml).includes('random')) {
+        for (let k of ['seed', 'random']) {
+            if (so[k] !== null) {
+                throw new Error(`invalid opt.oml.random: must not be given with opt.${k}`)
+            }
+        }
+    }
+
+    so.limits = limitsOf(opt)
+    so.events = {}
+    for (let k of EVENT_KEYS) {
+        so.events[k] = optFun(rd, k)
+    }
+    so.useShowLog = optBol(rd, 'useShowLog', false)
+    so.fdStrategies = optPath(rd, 'fdStrategies', 'opt.fdStrategies')
+
+    return so
+}
+
+
+/**
  * 求解選項中原樣轉傳w-trade-solve之鍵(thsTp、thsSl、thsCond、levelNumTradeBounds): 給了(非null、undefined與空陣列)即轉傳, 含非陣列、元素無效等無效值(由w-trade-solve檢測並拋錯, 不在此吞掉或改用預設); 空陣列為未給(同普測之tpsls、thsLong、thsShort), 不轉傳
  *
  * @function
@@ -355,7 +516,7 @@ let chkOml = (opt) => {
 let solveFwdOf = (opt) => {
     let o = {}
     for (let k of ['thsTp', 'thsSl', 'thsCond', 'levelNumTradeBounds']) {
-        let v = opt[k]
+        let v = get(opt, k)
         if (v !== undefined && v !== null && !(Array.isArray(v) && v.length === 0)) {
             o[k] = v
         }
@@ -456,24 +617,15 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
 
     let t0 = Date.now()
 
-    //oml, 不得含非演算法設定之鍵(攤平會覆寫轉傳之口徑、範圍與回呼; createSolver與prepareSolve已先檢查, 直接呼叫者亦同), 先於任何取值
-    chkOml(opt)
+    //so, 求解選項(給了而無效即拋錯; opt.oml不得含非演算法設定之鍵, 攤平會覆寫轉傳之口徑、範圍與回呼; createSolver與prepareSolve已先檢查, 直接呼叫者亦同), 先於任何取值
+    let so = readSolveOpt(opt)
 
-    //random, 本輪之產生函數(createSolver給opt.seed時由種子與輪序導出, 直接呼叫者可自給): 給了須為函數且opt.oml不得含random(先於任何取值); 未給為null(同既有)
-    let random = get(opt, 'random', null)
-    if (random !== null) {
-        if (!isfun(random)) {
-            throw new Error('invalid opt.random: must be a function')
-        }
-        let omlR = omlOf(opt)
-        if (omlR !== null && Object.keys(omlR).includes('random')) {
-            throw new Error('invalid opt.oml.random: must not be given with opt.random')
-        }
-    }
+    //random, 本輪之產生函數(createSolver給opt.seed時由種子與輪序導出, 直接呼叫者可自給); 未給為null(同既有)
+    let random = so.random
 
     //mode
-    let mode = get(opt, 'mode', '')
-    if (mode !== 'long' && mode !== 'short') {
+    let mode = so.mode
+    if (mode === null) {
         if (random !== null) {
             mode = random() < 0.5 ? 'long' : 'short' //給了random時只經它
         }
@@ -523,22 +675,22 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
         timeStart,
         timeEnd,
         comps,
-        methodOml: get(opt, 'methodOml', 'RGA'),
+        methodOml: so.methodOml,
         funFilterKeysNorm: prep.fnNorm,
         funFilterKeysIndex: prep.fnIndex,
         funFilterKeysVolumn: prep.fnVolumn,
         useRunStrategyBeforeSave: true,
         funRunStrategyCustomBeforeSave: funBeforeSave,
-        useShowLog: get(opt, 'useShowLog', false) === true,
+        useShowLog: so.useShowLog,
     }
     if (prep.engine === 'fast') {
         o.funRunStrategyCustom = prep.fast
     }
     Object.assign(o, solveFwdOf(opt)) //thsTp、thsSl、thsCond、levelNumTradeBounds給了即原樣轉傳(空陣列為未給; 含無效值: 由w-trade-solve檢測並拋錯, 錯誤原樣上拋)
-    Object.assign(o, thOptsOf(opt)) //th*, 存檔門檻(見thOptsOf)
+    Object.assign(o, so.ths) //th*, 存檔門檻(見thOptsOf)
     let oml = omlOf(opt)
     if (oml !== null) {
-        o = { ...o, ...oml } //最佳化演算法設定(Np、Ng、NContiguous等, 原樣傳遞至w-optimization)
+        o = { ...o, ...oml, methodOml: so.methodOml } //最佳化演算法設定(Np、Ng、NContiguous等, 原樣傳遞至w-optimization; methodOml以已檢測者為準)
     }
 
     //random, 給了時以opt.random交給estimFinder(w-trade-solve之挑key與最佳化之隨機取值只經它; 方向與組成已於上方取定並以mode、comps傳入, 不再取值)
@@ -582,5 +734,5 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
 }
 
 
-export { COMPS_ALL, OML_BASIS_KEYS, OML_OPT_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, omlOf, thOptsOf, solveFwdOf, chkSeed, roundRandomOf, runRound }
+export { COMPS_ALL, ENGINES, SOLVE_MODES, METHODS_OML, EVENT_KEYS, OML_BASIS_KEYS, OML_OPT_KEYS, OML_RESERVED_KEYS, classifyKeys, parseComps, allowedComps, prepareSolve, chkOml, omlOf, readSolveOpt, thOptsOf, limitsOf, solveFwdOf, chkSeed, roundRandomOf, runRound }
 export default runRound

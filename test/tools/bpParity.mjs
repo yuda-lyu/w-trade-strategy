@@ -20,7 +20,7 @@ let SCENARIOS = {
     //1day: 根數為本
     cat1day: { n: 700, ov: { interval: '1day', intervalSec: 86400, stepMs: 86400 * 1000 }, runs: [{ only: ONLY }, { only: ONLY, nmPeriod: 'all', recalibrate: true }] },
     //定義自帶 nm
-    selfNm: { n: 400, ov: {}, runs: [{ only: [], extraDefs: [{ id: 'price_ohlc_fixednm', cointpe: 'price', keyKind: 'ohlc', fields: ['Close'], keysIn: ['Close'], methods: [{ method: 'ma', deals: [{ keyOut: 'param', nm: { avg: 100, std: 10 } }] }] }] }] },
+    selfNm: { n: 400, ov: {}, runs: [{ extraDefs: [{ id: 'price_ohlc_fixednm', cointpe: 'price', keyKind: 'ohlc', fields: ['Close'], keysIn: ['Close'], methods: [{ method: 'ma', deals: [{ keyOut: 'param', nm: { avg: 100, std: 10 } }] }] }] }] },
 }
 
 

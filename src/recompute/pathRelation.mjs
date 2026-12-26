@@ -46,7 +46,7 @@ let canonOf = (p, deps = {}) => {
         code = codeOf(err)
     }
     if (typeof real !== 'string' || real === '') {
-        throw new Error(`無法取得資料夾之實體路徑(${code}), 無法確認與原策略庫之關係, 不執行重算`) //只帶錯誤碼(Node原生訊息含路徑)
+        throw new Error(`無法取得資料夾之實體路徑(${code}), 無法確認各資料夾之關係, 不執行`) //只帶錯誤碼(Node原生訊息含路徑)
     }
     return d.platform === 'win32' ? real.toLowerCase() : real
 }

@@ -313,7 +313,6 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
             assert.deepEqual(count(/readJsonOr\(/), {
                 'buildCache.mjs': 1, //meta/ohlc.json: 讀不到即取不到結束時間而拋錯
                 'buildOhlc.mjs': 1, //前次之meta/ohlc.json: 只供回傳之changed
-                'buildParams.mjs': 2, //K線序列: 讀不到即拋錯
                 'createPipeline.mjs': 3, //status之顯示
                 'fsx.mjs': 1, //空陣列之判定: 讀不到即不刪除
             })
@@ -489,18 +488,18 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
             }
         })
 
-        it('重建之任一步中斷者(寫快取、寫紀錄失敗), 以前次之設定再執行皆重建, 不把另一設定之快取當成該設定者', async function() {
+        it('重建之任一步中斷者(寫快取、寫新紀錄失敗)留下重建中之紀錄, 以前次之設定再執行皆重建, 不把另一設定之快取當成該設定者; 重建中之紀錄即寫不出者, 既有快取與紀錄皆未動而照常沿用', async function() {
             let cx = cloneRoot()
             let fpRec = path.resolve(cx.fds.meta, 'cache.json')
             let tpsOf = () => JSON.parse(fs.readFileSync(fpCacheOf(cx), 'utf8')).meta.tps
-            for (let fpFail of [fpCacheOf(cx), fpRec]) {
+            for (let [fpFail, nth, same] of [[fpRec, 1, true], [fpCacheOf(cx), 1, false], [fpRec, 2, false]]) { //nth: 第幾次寫該檔失敗(紀錄先寫重建中、後寫新紀錄)
                 await buildCache(cx, { tps: [5] })
+                let rec0 = fs.readFileSync(fpRec, 'utf8')
                 assert.equal((await buildCache(cx, { tps: [5] })).changed, false, '前提: 設定相同者不重建')
                 let ren = fs.renameSync
                 let hits = 0
                 fs.renameSync = (a, b, ...x) => {
-                    if (path.resolve(String(b)) === fpFail) {
-                        hits++
+                    if (path.resolve(String(b)) === fpFail && ++hits >= nth) {
                         throw Object.assign(new Error('ENOSPC: native message'), { code: 'ENOSPC' })
                     }
                     return ren.call(fs, a, b, ...x)
@@ -511,11 +510,16 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
                 finally {
                     fs.renameSync = ren
                 }
-                assert.ok(hits > 0, '前提: 確已中斷於該步')
-                assert.deepEqual(tpsOf(), fpFail === fpRec ? [6] : [5], '前提: 中斷於寫紀錄者新快取已寫成')
-                assert.equal(fs.existsSync(fpRec), false)
+                assert.ok(hits >= nth, '前提: 確已中斷於該步')
+                assert.deepEqual(tpsOf(), nth === 2 ? [6] : [5], '前提: 中斷於寫新紀錄者新快取已寫成')
+                if (same) {
+                    assert.equal(fs.readFileSync(fpRec, 'utf8'), rec0)
+                }
+                else {
+                    assert.equal(JSON.parse(fs.readFileSync(fpRec, 'utf8')).building, true)
+                }
                 let r = await buildCache(cx, { tps: [5] })
-                assert.deepEqual([r.changed, r.want.tps, tpsOf()], [true, [5], [5]])
+                assert.deepEqual([r.changed, r.want.tps, tpsOf()], [!same, [5], [5]])
             }
         })
 
@@ -782,7 +786,7 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
             }
             //只有存在判定讀不到(一時)而可列舉者: 依內容判為已有策略檔
             let { err } = await withRead(o.fdOut, 'EPERM', ['exists'], () => recomputeStrategies(c, o))
-            assert.equal(err && err.message, 'opt.fdOut已含*.json, 首次執行須為不存在或不含*.json之夾')
+            assert.equal(err && err.message, 'opt.fdOut已含*.json, 首次執行須為不存在或不含*.json之夾, 請改用新的opt.fdOut與opt.fdReport')
             assert.deepEqual(snap(o.fdOut), s0)
         })
 
@@ -834,7 +838,7 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
 
         let MSG_NOT_FOLDER = 'invalid opt.fdIn: must be an existing folder'
         let MSG_FILE = 'can not read a strategy file of the work root'
-        let MSG_REAL = '無法取得資料夾之實體路徑(unknown), 無法確認與原策略庫之關係, 不執行重算'
+        let MSG_REAL = '無法取得資料夾之實體路徑(unknown), 無法確認各資料夾之關係, 不執行'
         //mk, 一份來源夾(基準策略庫之複本)與其write設定
         let mk = () => {
             let fd = freshDir()

@@ -4,20 +4,23 @@ import { fileURLToPath } from 'url'
 import get from 'lodash-es/get.js'
 import isEqual from 'lodash-es/isEqual.js'
 import cdbl from 'wsemi/src/cdbl.mjs'
-import cint from 'wsemi/src/cint.mjs'
-import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import fsAppendLine from 'wsemi/src/fsAppendLine.mjs'
+import fsCreateFile from 'wsemi/src/fsCreateFile.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import parfor from '../util/parfor.mjs'
 import codeOf from '../util/errCode.mjs'
-import pathOptOf from '../util/chkPath.mjs'
 import sha256Of from '../util/sha256.mjs'
 import { normalizeUnit, barTimeOf } from '../cfg.mjs'
-import { ensureFolder, readIfExists, writeJson } from '../util/fsx.mjs'
+import { ensureFolder, readIfExists, removeFile, writeJson } from '../util/fsx.mjs'
+import { optBol, optFun, optPath } from '../util/readOpt.mjs'
+import { chkOhlcDone } from '../data/readOhlc.mjs'
+import { chkParams } from '../params/paramsState.mjs'
 import relationOf from './pathRelation.mjs'
 import { acquireRecomputeLock, releaseRecomputeLock } from './recomputeLock.mjs'
 
@@ -70,13 +73,17 @@ let quantilesOf = (vs) => {
 //r2p, 比例轉百分比數值(取至1e-6%以免浮點雜訊)
 let r2p = (v) => Math.round(v * 1e8) / 1e6
 
-//renameRetry, 以wsemi之fsRenameFileSafe改名覆蓋(Windows上目標被他行程短暫開啟時重試至多5次, 第n次重試前等50*n毫秒; 目標為資料夾或連結者立即拒絕, 不重試)
-//  失敗以固定訊息拋出(只帶錯誤碼, 不帶路徑與原生訊息; 原本拋原生錯誤, 重試間隔為100*n毫秒, 目標為資料夾時亦重試至用盡)
-let renameRetry = (from, to) => {
-    let r = fsRenameFileSafe(from, to, { overwrite: true, retries: 5 })
+//chkOut, 策略檔之寫出作業(寫暫存檔、改名)之結果: 失敗以固定訊息拋出(只帶錯誤碼, 不帶路徑與原生訊息)
+let chkOut = (r) => {
     if (r.error !== undefined) {
         throw new Error(`invalid opt.fdOut: must allow writing strategy files (${codeOf(r.error)})`)
     }
+}
+
+//renameRetry, 以wsemi之fsRenameFileSafe改名覆蓋(Windows上目標被他行程短暫開啟時重試至多5次, 第n次重試前等50*n毫秒; 目標為資料夾或連結者立即拒絕, 不重試)
+//  失敗以固定訊息拋出(只帶錯誤碼, 不帶路徑與原生訊息; 原本拋原生錯誤, 重試間隔為100*n毫秒, 目標為資料夾時亦重試至用盡)
+let renameRetry = (from, to) => {
+    chkOut(fsRenameFileSafe(from, to, { overwrite: true, retries: 5 }))
 }
 
 //pkgVersionOf, 套件版本(自本套件之位置向上找node_modules; 本套件自身之版本讀套件根之package.json), 找不到時為null
@@ -134,6 +141,86 @@ let makeHashOf = (fdOhlc, fdParam) => {
 let CODES_NOT_FOLDER = ['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG']
 
 
+//readRecomputeOpt, 讀取並檢核重算之全部選項(不讀檔、不寫檔; 給了而無效即throw固定訊息, undefined與null為未給; 不依模式而異者一律先檢): opt本身 → mode → fdIn → unit、uIni → thEqYr → takeLimit → limit → files之形狀 → stopOnError、resume → fdOut → fdReport → onProgress
+let readRecomputeOpt = (cfg, opt) => {
+    let rd = getOptReader('w-trade-strategy recomputeStrategies', opt)
+    rd.assertOpt()
+
+    let mode = rd.strictEnum('mode', 'verify', RECOMPUTE_MODES)
+
+    let vIn = optPath(rd, 'fdIn', 'opt.fdIn')
+
+    //target, 目標口徑(verify為null): unit經normalizeUnit(數字字串轉為數值), uIni為有效正數(數字或數字字串, 通過即轉為數值; 檢測之值即使用之值); 給了者於verify亦檢
+    let unit = rd.strict('unit', null, () => true, 'an object')
+    if (unit !== null) {
+        unit = normalizeUnit(unit, 'opt.unit')
+    }
+    let uIni = rd.strictNum('uIni', null, { gt: 0 }, 'a positive number')
+    let target = null
+    if (mode !== 'verify') {
+        if (unit === null) {
+            unit = get(cfg, 'settings.unit', null)
+            if (unit === null) {
+                throw new Error(`invalid opt.unit: must be an object when mode is dry or write (or set cfg.settings.unit)`)
+            }
+            unit = normalizeUnit(unit, 'cfg.settings.unit')
+        }
+        if (uIni === null) {
+            uIni = get(cfg, 'settings.uIni', null)
+            if (!isenum(uIni, { gt: 0 })) {
+                throw new Error(`invalid cfg.settings.uIni: must be a positive number`)
+            }
+            uIni = cdbl(uIni)
+        }
+        target = { uIni, unit }
+        let barTime = barTimeOf(cfg)
+        if (barTime !== null) {
+            target = { ...target, ...barTime } //時間口徑(cfg.timeBasis有給時): 新口徑之settings另記intervalSec與timeBasis(接於末); 未給時目標口徑與既有相同(檔內settings之時間欄原樣保留)
+        }
+    }
+
+    //thEqYr, 套件不給預設門檻(未給為null)
+    let thEqYr = rd.strictNum('thEqYr', null, {}, 'a valid number')
+
+    let takeLimit = rd.strictInt('takeLimit', 2, { min: 1 }, 'a positive integer')
+    let limit = rd.strictInt('limit', 0, { min: 0 }, 'a non-negative integer') //0為全部
+    let files = rd.strict('files', null, (v) => Array.isArray(v) && v.length > 0 && Array.from(v).every((f) => isestr(f)), 'a non-empty array of file name strings')
+
+    //stopOnError, write恆中止
+    let vStop = optBol(rd, 'stopOnError', null)
+    let resume = optBol(rd, 'resume', true)
+    if (mode === 'write' && vStop === false) {
+        throw new Error(`invalid opt.stopOnError: must be true or unset when mode is write (an unqualified file is not written, continuing would leave the output folder short of files)`)
+    }
+    let stopOnError = mode === 'write' ? true : vStop === true
+
+    //fdOut, write須明給(不提供原地寫回); 其他模式不用(給了亦檢)
+    let vOut = rd.strict('fdOut', null, () => true, 'a folder path string')
+    if (mode === 'write' && !isestr(vOut)) {
+        throw new Error(`invalid opt.fdOut: must be a folder path string when mode is write (another folder; in-place write is not provided)`)
+    }
+    vOut = optPath(rd, 'fdOut', 'opt.fdOut')
+
+    let vReport = optPath(rd, 'fdReport', 'opt.fdReport')
+
+    return {
+        mode,
+        fdIn: vIn !== null ? path.resolve(vIn) : cfg.fds.strategies,
+        target,
+        thEqYr,
+        takeLimit,
+        limit,
+        files,
+        stopOnError,
+        resume,
+        fdOut: mode === 'write' ? path.resolve(vOut) : null,
+        fdReport: vReport !== null ? path.resolve(vReport) : path.resolve(cfg.fds.meta, 'recompute'),
+        nameReport: vReport !== null ? 'opt.fdReport' : 'cfg.fds.meta',
+        onProgress: optFun(rd, 'onProgress'),
+    }
+}
+
+
 /**
  * 策略庫重算: 既有策略不重新求解，逐檔把settings改記研究用本金uIni與基礎單位unit、摘要依新口徑(每單名義依基礎單位)重算後寫至另一夾
  *
@@ -143,6 +230,9 @@ let CODES_NOT_FOLDER = ['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG']
  * 可中斷續跑: 每檔結果逐行記於opt.fdReport之journal_<mode>.jsonl(首行header記模式、資料夾、目標口徑、數據夾、時區、門檻與三個套件之版本，續跑時須相同；各列另記來源檔之位元組數與修改時刻，以及所依據資料之內容雜湊：srcHash為策略檔、dataHashes為K線檔與該策略用到之各因子檔〔{key:雜湊}，不存在者為null〕)；續跑時已為ok或already者略過(來源檔之位元組數、修改時刻或上列任一雜湊已變者重做，先前版本之紀錄沒有雜湊者亦重做；write另核對輸出檔之位元組數與雜湊，不符即重做)、不合格者重做；末行半截(中斷所致)者丟棄後續跑；清空(不續跑者)與丟棄半截皆後於起跑前之全部檢核；already者寫出前核對來源檔仍為通過重放之同一份(以worker所讀位元組之雜湊)，其後被改寫或移除者該檔記error、不寫出；同一fdReport以鎖檔recompute.lock防兩個重算同時使用(見recomputeLock.mjs)
  * 統計檔與續跑紀錄之整檔寫入(首行、丟棄末行半截後之回寫)以暫存檔改名完成，不留寫一半之檔，且與他檔為同一實體(硬連結)者不改到他檔；寫不出(含該路徑為連結)者throw `invalid <fdReport之來源名稱>: must allow writing files`(系統錯誤碼於err.code)；各檔結果照舊逐行追加
  * 續跑紀錄、輸出夾與其既有檔只有不存在者才視為沒有；讀不到者(權限、占用、開檔數過多等)throw `can not read a folder of the work root`(不含路徑，系統錯誤碼於err.code)。起跑前之檢核(含來源檔之狀態、續跑時既有輸出檔之核對與清除前次中斷所遺之暫存檔)讀不到者先於清空或改寫紀錄與寫出任何策略檔，亦不改寫前次之統計檔；全部寫出後核對輸出夾之檔名時讀不到者亦throw同一訊息，此時策略檔與紀錄皆已寫出，統計檔標crashed；二者皆於排除後重跑即接續
+ * 紀錄之header與本次不同者(含以其他版本之套件所寫者)不能續跑：輸出夾已有策略檔時，只能改用新的opt.fdOut與opt.fdReport重做
+ * K線檔或因子夾不是完整之輸出者(前次buildOhlc、buildParams未執行至結束，或因子夾內有與K線檔同名之檔)於讀檔與寫檔之前throw(見readOhlc.mjs之chkOhlcDone與paramsState.mjs之chkParams)
+ * 全部選項之檢核先於任何讀檔與寫檔：opt給了而非一般物件者throw `invalid opt: must be a readable object`，各選項undefined與null為未給，給了而無效者throw(unit、uIni於verify亦檢)
  * fdIn不存在或不是資料夾(跟進連結；懸空連結與檔案亦同)者throw `invalid opt.fdIn: must be an existing folder`；讀不到其狀態或無法列舉者throw `can not read a folder of the work root`，讀不到來源檔之狀態者(含列舉後消失者)throw `can not read a strategy file of the work root`(皆不含路徑，系統錯誤碼於err.code)，皆先於清空或改寫續跑紀錄與寫出任何策略檔
  * 結束時(含例外中止，標crashed)寫report_<mode>.json(統計)、failures_<mode>.json(全部不合格)、cross_<mode>.json(跨過入庫門檻與無門檻者之全部清單)、overUIni_<mode>.json(新口徑之最大持倉名義超過uIni者，只列不處置)、nameMismatch_<mode>.json(檔名與檔內交易次數級距不一致者，只列)，並回傳統計
  * 入庫門檻取檔內solve.thREquivalentCumuProfitOrLossFinalNormYear；檔內無門檻者，給opt.thEqYr即以之計(nThFallback)，未給則列為noThreshold、不計入跨門檻(套件不給預設門檻)
@@ -165,9 +255,9 @@ let CODES_NOT_FOLDER = ['ENOENT', 'ENOTDIR', 'ELOOP', 'ENAMETOOLONG']
  * @param {Array} [opt.files] 輸入只處理之檔名字串陣列(須在fdIn內；給予時須為非空陣列，否則拋錯)，預設全部
  * @param {Integer|String} [opt.limit=0] 輸入只處理前limit檔(依檔名排序)非負整數(整數或整數字串，通過即轉為數值)，0為全部，非非負整數即拋錯
  * @param {Integer|String} [opt.takeLimit=2] 輸入同時worker數正整數(整數或整數字串，通過即轉為數值；每worker載入全部序列一次)，非正整數即拋錯
- * @param {Boolean} [opt.resume=true] 輸入是否沿用journal續跑，false則清空重記
- * @param {Boolean} [opt.stopOnError] 輸入遇不合格是否中止，write恆為true(給false即拋錯)、其餘預設false
- * @param {Function} [opt.onProgress] 輸入進度回呼({i,n,counts,elapsedMs})，回呼拋錯只計數不中斷
+ * @param {Boolean} [opt.resume=true] 輸入是否沿用journal續跑，false則清空重記；給了而非布林即throw `invalid opt.resume: must be a boolean`(原本: 0、'false'等一律當true)
+ * @param {Boolean} [opt.stopOnError] 輸入遇不合格是否中止，write恆為true(給false即拋錯)、其餘預設false；給了而非布林即throw(原本: 不為true者一律當false)
+ * @param {Function} [opt.onProgress] 輸入進度回呼({i,n,counts,elapsedMs})，回呼拋錯只計數不中斷；給了而非函數即throw
  * @param {Object} [deps={}] 輸入可替換之相依{pathDeps,hooks,parfor}(只供測試注入: pathDeps替換路徑判定之檔案系統操作, hooks.lock.beforeTakeover與hooks.beforeEnsureFdOut為測試用之鉤子, parfor替換平行執行函數以觀察傳入之worker數)，預設{}
  * @returns {Promise} 回傳Promise，resolve為統計物件{mode,fdIn,fdOut,fdReport,target,thEqYr,versions,nFiles,nSelected,nRun,nFromJournal,nRedo,counts,ok,complete,aborted,abortReason,crashed,failures,nFailures,faithful,diffFields,eqYrBefore,eqYrAfter,eqYrDelta,cross,uTradeAllMaxAfter,unitsMaxAfter,overUIni,nameMismatch,namesSame,journalTruncated,staleLock,progressErrors,elapsedMs,msPerFile}；write之ok須complete、無不合格且namesSame為true(namesSame: 輸出夾之*.json皆屬journal已記為寫出者、且涵蓋本次所選；全庫時另須檔數等於fdIn之檔數)；eqYr之分布為百分比數值，前後以同一母體(重算成功者)計
  * @example
@@ -185,83 +275,14 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     let hooks = get(deps, 'hooks', {})
     let runParfor = isfun(get(deps, 'parfor', null)) ? deps.parfor : parfor
 
-    //mode
-    let mode = get(opt, 'mode', 'verify')
-    if (!RECOMPUTE_MODES.includes(mode)) {
-        throw new Error(`invalid opt.mode: must be one of ${RECOMPUTE_MODES.map((m) => `'${m}'`).join(', ')}`)
-    }
+    //選項檢核(先於任何讀檔與寫檔; 給了而無效即throw)
+    let { mode, fdIn, target, thEqYr, takeLimit, limit, files, stopOnError, resume, fdOut, fdReport, nameReport, onProgress } = readRecomputeOpt(cfg, opt)
 
     //fdIn
-    let vIn = pathOptOf(get(opt, 'fdIn'), 'opt.fdIn')
-    let fdIn = vIn !== null ? path.resolve(vIn) : cfg.fds.strategies
     let msgIn = 'invalid opt.fdIn: must be an existing folder'
     if (!readIfExists(() => fs.statSync(fdIn).isDirectory(), false, { codes: CODES_NOT_FOLDER })) { //連結指向之資料夾視為資料夾; 不存在、懸空連結、檔案為否; 讀不到者以固定訊息拋出
         throw new Error(msgIn)
     }
-
-    //target, 目標口徑: unit經normalizeUnit(數字字串轉為數值), uIni為有效正數(數字或數字字串, 通過即轉為數值; 檢測之值即使用之值)
-    let target = null
-    if (mode !== 'verify') {
-        let unit = get(opt, 'unit', null)
-        let nameUnit = 'opt.unit'
-        if (unit === null) {
-            unit = get(cfg, 'settings.unit', null)
-            nameUnit = 'cfg.settings.unit'
-        }
-        if (unit === null) {
-            throw new Error(`invalid opt.unit: must be an object when mode is dry or write (or set cfg.settings.unit)`)
-        }
-        unit = normalizeUnit(unit, nameUnit)
-        let uIni = get(opt, 'uIni', null)
-        let nameUIni = 'opt.uIni'
-        if (uIni === null) {
-            uIni = get(cfg, 'settings.uIni', null)
-            nameUIni = 'cfg.settings.uIni'
-        }
-        if (!isenum(uIni, { gt: 0 })) {
-            throw new Error(`invalid ${nameUIni}: must be a positive number`)
-        }
-        target = { uIni: cdbl(uIni), unit }
-        let barTime = barTimeOf(cfg)
-        if (barTime !== null) {
-            target = { ...target, ...barTime } //時間口徑(cfg.timeBasis有給時): 新口徑之settings另記intervalSec與timeBasis(接於末); 未給時目標口徑與既有相同(檔內settings之時間欄原樣保留)
-        }
-    }
-
-    //thEqYr, 套件不給預設門檻; 給予時須為有效數字(數字或數字字串, 通過即轉為數值)
-    let thEqYr = get(opt, 'thEqYr', null)
-    if (thEqYr !== null) {
-        if (!isenum(thEqYr)) {
-            throw new Error(`invalid opt.thEqYr: must be a valid number`)
-        }
-        thEqYr = cdbl(thEqYr)
-    }
-
-    //takeLimit, 正整數(整數或整數字串, 通過即轉為數值)
-    let takeLimit = get(opt, 'takeLimit', 2)
-    if (!iseint(takeLimit, { min: 1 })) {
-        throw new Error(`invalid opt.takeLimit: must be a positive integer`)
-    }
-    takeLimit = cint(takeLimit)
-
-    //stopOnError, write恆中止
-    if (mode === 'write' && get(opt, 'stopOnError', true) === false) {
-        throw new Error(`invalid opt.stopOnError: must be true or unset when mode is write (an unqualified file is not written, continuing would leave the output folder short of files)`)
-    }
-    let stopOnError = mode === 'write' ? true : get(opt, 'stopOnError', false) === true
-
-    //fdOut, write須明給(不提供原地寫回); 其他模式不用(給了亦檢)
-    let vOut = get(opt, 'fdOut', '')
-    if (mode === 'write' && !isestr(vOut)) {
-        throw new Error(`invalid opt.fdOut: must be a folder path string when mode is write (another folder; in-place write is not provided)`)
-    }
-    vOut = pathOptOf(vOut, 'opt.fdOut')
-    let fdOut = mode === 'write' ? path.resolve(vOut) : null
-
-    //fdReport
-    let vReport = pathOptOf(get(opt, 'fdReport'), 'opt.fdReport')
-    let fdReport = vReport !== null ? path.resolve(vReport) : path.resolve(cfg.fds.meta, 'recompute')
-    let nameReport = vReport !== null ? 'opt.fdReport' : 'cfg.fds.meta'
 
     //checkFolders, 三夾之關係: fdOut不得與fdIn同夾或互為上下層(含別名); fdReport不得等於或位於fdIn、fdOut之內
     //  寫入前檢一次, 建立fdOut之後再檢一次(此時fdOut已存在, 目錄本體之比對才生效, 並封住檢查之後才被建成連結之先查後做)
@@ -283,8 +304,10 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         }
     }
     checkFolders()
-    let resume = get(opt, 'resume', true) !== false
-    let onProgress = get(opt, 'onProgress', null)
+
+    //check, K線檔與因子夾須為完整之輸出(不核對因子所依據之K線檔: 忠實重放逐檔與策略檔內之摘要比對, 不同者即列為不符)
+    chkOhlcDone(cfg)
+    chkParams(cfg, { useSource: false })
 
     //files
     let names = readIfExists(() => fs.readdirSync(fdIn), null, { codes: CODES_NOT_FOLDER })
@@ -293,22 +316,13 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     }
     let all = names.filter((f) => f.endsWith('.json')).sort()
     let selected = all
-    let files = get(opt, 'files', null)
     if (files !== null) {
-        if (!(Array.isArray(files) && files.length > 0 && files.every((f) => isestr(f)))) {
-            throw new Error(`invalid opt.files: must be a non-empty array of file name strings`)
-        }
         let set = new Set(all)
         if (files.some((f) => !set.has(f))) {
             throw new Error(`invalid opt.files: must be file names that exist in fdIn`)
         }
         selected = [...new Set(files)].sort()
     }
-    let limit = get(opt, 'limit', 0) //非負整數(整數或整數字串, 通過即轉為數值; 0為全部)
-    if (!iseint(limit, { min: 0 })) {
-        throw new Error(`invalid opt.limit: must be a non-negative integer`)
-    }
-    limit = cint(limit)
     if (limit > 0) {
         selected = selected.slice(0, limit)
     }
@@ -434,6 +448,10 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
 
     try {
 
+        //outHasJson, write之輸出夾是否已有策略檔: 有者既不能以resume:false重跑, 不相符之紀錄亦不能續, 只能換新的輸出夾與紀錄夾
+        let outHasJson = mode === 'write' && readOrMissing(() => fs.readdirSync(fdOut), []).some((f) => f.endsWith('.json'))
+        let hintNew = '請改用新的opt.fdOut與opt.fdReport'
+
         //journal, 首行為header, 其後每檔一行
         let fpJournal = path.resolve(fdReport, `journal_${mode}.jsonl`)
         let header = { header: true, mode, fdIn, fdOut, target, fdOhlc: cfg.fds.ohlc, fdParam: cfg.fds.param, timeZone: cfg.timeZone, thEqYr, versions }
@@ -450,7 +468,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
             let lines = segs.filter((l) => l.trim() !== '')
             let h = lines.length > 0 ? JSON.parse(lines[0]) : null
             if (!isEqual(h, JSON.parse(JSON.stringify(header)))) {
-                throw new Error(`fdReport之journal之header與本次不符(模式、資料夾、目標口徑、數據、門檻或套件版本不同), 請改用他fdReport或resume:false`)
+                throw new Error(`fdReport之journal之header與本次不符(模式、資料夾、目標口徑、數據、門檻或套件版本不同), ${outHasJson ? hintNew : '請改用他fdReport或resume:false'}`)
             }
             for (let l of lines.slice(1)) {
                 let e = JSON.parse(l)
@@ -460,8 +478,8 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         }
 
         //fdOut, 無可續之journal(首次執行)時須不存在或不含*.json
-        if (mode === 'write' && !resumed && readOrMissing(() => fs.readdirSync(fdOut), []).some((f) => f.endsWith('.json'))) {
-            throw new Error(`opt.fdOut已含*.json, 首次執行須為不存在或不含*.json之夾`)
+        if (outHasJson && !resumed) {
+            throw new Error(`opt.fdOut已含*.json, 首次執行須為不存在或不含*.json之夾, ${hintNew}`)
         }
 
         //srcOf, 來源檔之位元組數與修改時刻、策略檔與其所用序列檔之內容雜湊(於派工前取得並記於journal, 其後才被改寫者續跑時即不同; 續跑時任一不同即重做); 讀不到者(含列舉後消失者)以固定訊息拋出(原生訊息含路徑)
@@ -522,7 +540,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
             checkFolders() //建立後再核一次(目錄本體之比對此時才生效)
             for (let f of readOrMissing(() => fs.readdirSync(fdOut), [])) {
                 if (f.endsWith('.tmp-recompute')) {
-                    fs.rmSync(path.resolve(fdOut, f), { force: true })
+                    removeFile(path.resolve(fdOut, f), 'opt.fdOut')
                 }
             }
         }
@@ -541,7 +559,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         let ABORT = new Error('recompute aborted')
         let writeAtomic = (fp, data) => {
             let tmp = `${fp}.tmp-recompute`
-            fs.writeFileSync(tmp, data)
+            chkOut(fsCreateFile(tmp, data)) //以排他方式建立(前次所遺者已於起跑時清除)
             renameRetry(tmp, fp)
         }
         let onResult = (r, k) => {
@@ -569,9 +587,9 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
                 e.outHash = sha256Of(data)
             }
             entries.set(fn, e)
-            fs.appendFileSync(fpJournal, JSON.stringify(e) + '\n', 'utf8')
+            chkFsResult(fsAppendLine(fpJournal, JSON.stringify(e)), `invalid ${nameReport}: must allow writing files`)
             counts[e.status] = (counts[e.status] || 0) + 1
-            if (isfun(onProgress) && (i % nr === 0 || i === n)) {
+            if (onProgress !== null && (i % nr === 0 || i === n)) {
                 try {
                     onProgress({ i, n, counts: { ...counts }, elapsedMs: Date.now() - t0 })
                 }

@@ -15,12 +15,16 @@ import isnum from 'wsemi/src/isnum.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import istime from 'wsemi/src/istime.mjs'
 import haskey from 'wsemi/src/haskey.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import wdt from 'w-data-trade/src/WDataTrade.mjs'
 import { chkIntervalSec, INTERVAL_SEC_BASE } from 'w-data-trade/src/resolvePeriods.mjs'
 import CATALOG from './catalog.mjs'
-import { ensureFolder, readJsonOr, readJsonState, writeJson, listJsonKeys, removeEmptyArrayJsons, nowIso } from '../util/fsx.mjs'
+import { ensureFolder, readJsonState, writeJson, listJsonKeys, removeEmptyArrayJsons, nowIso } from '../util/fsx.mjs'
 import { checkBasis, commitBasis } from '../util/basis.mjs'
 import { chkWallClockBound } from '../util/wallClock.mjs'
+import { optBol, optFun, optObj, optStrs, readerOfNested } from '../util/readOpt.mjs'
+import { readKline, chkOhlcDone } from '../data/readOhlc.mjs'
+import { klineKeysOf, isKlineKey, openParams } from './paramsState.mjs'
 
 
 /**
@@ -98,6 +102,8 @@ let buildKp = (calcs = {}, opt = {}) => {
 /**
  * 檢核參數定義並正規化(keysIn空時為['none']；未指定keyIn之deal對每個keysIn各展開一筆，使nm能逐keyIn凍結)
  *
+ * 選配之欄(funAddKeysIn、methods之optMethod、deals之keyIn、legacy與nm)未給(undefined、null)取預設，給了而型別不合即throw `invalid defs[i]….<欄>: must be …`(不含輸入值；nm之訊息見ownNmOf，不論該項是否已凍結於meta皆檢)。原本: 靜默當成未給(如optMethod為字串者不帶偏移參數、keyIn為數值者改為對全部keysIn展開)，寫出之序列與所指定者不同; 使用方須配合: 給了者須為有效值
+ *
  * @function
  * @param {Object} def 輸入參數定義物件(格式見catalog.mjs檔頭)
  * @param {Number} i 輸入於定義陣列之索引(僅用於錯誤訊息)
@@ -138,6 +144,7 @@ let validateDef = (def, i) => {
     if (!Array.isArray(fields)) {
         throw new Error(`defs[${id}].fields須為陣列`)
     }
+    let funAddKeysIn = optFun(getOptReader('w-trade-strategy validateDef', def, { name: `defs[${i}]` }), 'funAddKeysIn')
     let ms = map(methods, (m, j) => {
         if (!iseobj(m) || !isestr(m.method)) {
             throw new Error(`defs[${id}].methods[${j}].method須為非空字串`)
@@ -148,13 +155,15 @@ let validateDef = (def, i) => {
         //deals, 未指定keyIn者對每個keysIn各展開一筆(使nm能逐keyIn凍結)
         //  legacy為true(停用之輸出)者原樣帶入, 由buildParams決定是否計算
         let deals = []
-        for (let d of m.deals) {
+        for (let [k, d] of m.deals.entries()) {
             if (!iseobj(d) || !isestr(d.keyOut)) {
                 throw new Error(`defs[${id}].methods[${j}].deals之各元素須含keyOut`)
             }
-            let ext = { nm: iseobj(d.nm) ? d.nm : null, ...(d.legacy === true ? { legacy: true } : {}) }
-            if (isestr(d.keyIn)) {
-                deals.push({ keyIn: d.keyIn, keyOut: d.keyOut, ...ext })
+            let rdDeal = getOptReader('w-trade-strategy validateDef', d, { name: `defs[${i}].methods[${j}].deals[${k}]` })
+            let dealKeyIn = rdDeal.strict('keyIn', null, isestr, 'a non-empty string')
+            let ext = { nm: ownNmOf(d.nm), ...(optBol(rdDeal, 'legacy', false) ? { legacy: true } : {}) }
+            if (dealKeyIn !== null) {
+                deals.push({ keyIn: dealKeyIn, keyOut: d.keyOut, ...ext })
             }
             else {
                 for (let keyIn of keysInUse) {
@@ -162,9 +171,10 @@ let validateDef = (def, i) => {
                 }
             }
         }
+        let optMethod = optObj(getOptReader('w-trade-strategy validateDef', m, { name: `defs[${i}].methods[${j}]` }), 'optMethod')
         return {
             method: m.method,
-            optMethod: iseobj(m.optMethod) ? { ...m.optMethod } : null,
+            optMethod: iseobj(optMethod) ? { ...optMethod } : null,
             deals,
         }
     })
@@ -174,7 +184,7 @@ let validateDef = (def, i) => {
         keyKind,
         fields,
         keysIn: keysInUse,
-        funAddKeysIn: isfun(def.funAddKeysIn) ? def.funAddKeysIn : null,
+        funAddKeysIn,
         methods: ms,
     }
 }
@@ -278,8 +288,32 @@ let shareCalc = (calc) => {
 let nmKeyOf = (def, method, keyIn, keyOut) => `${def.id}|${method}|${keyIn}|${keyOut}`
 
 
+//NM_PERIOD_KEYS, opt.nmPeriod物件認得之鍵: timeEndByMode不使用, 列入使cfg.train可直接傳入
+let NM_PERIOD_KEYS = ['timeStart', 'timeEnd', 'timeEndByMode']
+
+
+//readNmPeriod, 嚴格讀取opt.nmPeriod: 未給(undefined、null)回傳undefined, 'all'回傳null(全部K線), 期間物件回傳其{timeStart,timeEnd}; 其餘皆拋錯(允許值之全集即此三者), 期間物件含不認得之鍵者亦拋錯
+//  期間物件之timeStart、timeEnd各只讀一次而取快照(檢核之值即使用之值)
+let readNmPeriod = (rd, name = 'opt') => {
+    let desc = `'all' or an object of time strings timeStart and timeEnd with timeStart earlier than timeEnd`
+    let given = rd.strict('nmPeriod', undefined, (v) => v === 'all' || isPlainObj(v), desc)
+    if (given === undefined) {
+        return undefined
+    }
+    if (given === 'all') {
+        return null
+    }
+    let rdPeriod = readerOfNested(given, `${name}.nmPeriod`, NM_PERIOD_KEYS)
+    let p = { timeStart: rdPeriod.read('timeStart'), timeEnd: rdPeriod.read('timeEnd') }
+    if (!(istime(p.timeStart) && istime(p.timeEnd) && p.timeStart < p.timeEnd)) {
+        throw new Error(`invalid ${name}.nmPeriod: must be ${desc}`)
+    }
+    return p
+}
+
+
 /**
- * 決定nm之統計期間(指標值取入nm與index側校正之時間窗；指標本身一律以全部K線計算)：opt.nmPeriod為'all'時取全部(回null)、為物件時用其{timeStart,timeEnd}，預設為cfg.train(無則全部)
+ * 決定nm之統計期間(指標值取入nm與index側校正之時間窗；指標本身一律以全部K線計算)：opt.nmPeriod為'all'時取全部(回null)、為物件時用其{timeStart,timeEnd}，未給時為cfg.train(無則全部)；給了其他值(含期間物件之不認得之鍵)即throw
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
@@ -293,15 +327,9 @@ let nmKeyOf = (def, method, keyIn, keyOut) => `${def.id}|${method}|${keyIn}|${ke
  *
  */
 let resolveNmPeriod = (cfg, opt) => {
-    let p = get(opt, 'nmPeriod', null)
-    if (p === 'all') {
-        return null
-    }
-    if (iseobj(p)) {
-        if (!istime(p.timeStart) || !istime(p.timeEnd) || !(p.timeStart < p.timeEnd)) {
-            throw new Error(`invalid opt.nmPeriod, 須為{timeStart,timeEnd}且timeStart早於timeEnd`)
-        }
-        return { timeStart: p.timeStart, timeEnd: p.timeEnd }
+    let p = readNmPeriod(getOptReader('w-trade-strategy buildParams', opt))
+    if (p !== undefined) {
+        return p
     }
     if (cfg.train) {
         return { timeStart: cfg.train.timeStart, timeEnd: cfg.train.timeEnd }
@@ -334,6 +362,13 @@ let nmMedianIqrOf = (st) => {
 }
 
 
+//readNmOpt, 以讀取函數嚴格讀取nmScope與nmStat(見resolveNmOpt)
+let readNmOpt = (rd) => ({
+    nmScope: rd.strictEnum('nmScope', null, NM_SCOPES),
+    nmStat: rd.strictEnum('nmStat', null, NM_STATS),
+})
+
+
 /**
  * 檢核並取得opt.nmScope與opt.nmStat：未給(null或undefined)者回null，給了而無效即throw固定訊息(不含輸入值)
  *
@@ -346,17 +381,7 @@ let nmMedianIqrOf = (st) => {
  * // => {"nmScope":null,"nmStat":null} {"nmScope":"period","nmStat":"medianIqr"}
  *
  */
-let resolveNmOpt = (opt) => {
-    let nmScope = get(opt, 'nmScope', null)
-    let nmStat = get(opt, 'nmStat', null)
-    if (nmScope !== null && !includes(NM_SCOPES, nmScope)) {
-        throw new Error(`invalid opt.nmScope: must be one of 'key', 'period'`)
-    }
-    if (nmStat !== null && !includes(NM_STATS, nmStat)) {
-        throw new Error(`invalid opt.nmStat: must be one of 'meanStd', 'medianIqr'`)
-    }
-    return { nmScope, nmStat }
-}
+let resolveNmOpt = (opt) => readNmOpt(getOptReader('w-trade-strategy buildParams', opt))
 
 
 /**
@@ -426,13 +451,16 @@ let okNmItem = (v) => okNm(v) && (v.byPeriod === undefined || (isPlainObj(v.byPe
 let okNmNum = (v) => okNm(v) && typeof v.avg === 'number' && typeof v.std === 'number'
 
 
-//ownNmOf, 定義自帶之nm(avg與std皆為數值或數字字串者視為自帶; byPeriod有給時原樣帶入); 未自帶者回傳null(由數據計算)
-//  將凍結於meta/params.json, 故於採用前檢查: 只由dataConvert檢核者, keyIn不在定義之keysIn內之輸出不經其檢核而照寫, 其後各次執行即因該檔被拒
+//ownNmOf, 定義自帶之nm之副本(byPeriod有給時原樣帶入); 未自帶(null、undefined)者回傳null(由數據計算)
+//  將凍結於meta/params.json, 故於檢核定義時即檢查(先於讀寫與抓取數據): 只由dataConvert檢核者, keyIn不在定義之keysIn內之輸出不經其檢核而照寫, 其後各次執行即因該檔被拒
 //  較讀回時(okNmItem)另要求型別為數值: 數字字串經dataConvert即被拒, 若照收則口徑標記與其他定義之序列已寫出才失敗, 不經dataConvert者則把字串凍結進meta
 //  無效者以固定訊息拋出(字樣同dataConvert; 不含輸入值)
 let ownNmOf = (nm) => {
-    if (!(iseobj(nm) && isnum(nm.avg) && isnum(nm.std))) {
+    if (nm === null || nm === undefined) {
         return null
+    }
+    if (!iseobj(nm)) {
+        throw new Error('invalid deal.nm: must be an object of { avg, std }')
     }
     let own = { avg: nm.avg, std: nm.std }
     if (nm.byPeriod !== undefined && nm.byPeriod !== null) {
@@ -468,6 +496,166 @@ let readMetaParams = (fp) => {
 }
 
 
+//frozenNmPeriodOf, 由既有之meta取凍結之nm期間: 未凍結回傳undefined(由本次之opt.nmPeriod決定), 凍結為全部K線回傳null, 其餘回傳期間物件
+//  判斷依「meta已有凍結之nm或optMethod」, 不依nmPeriod是否為null: null同時是「全部K線」之記法, 只看值會把以全部K線建立者當成尚未凍結, 其後未給opt.nmPeriod時改用cfg.train, 同一工作根即混有兩種期間之nm
+//  各版寫出meta時皆寫入nmPeriod(期間物件或null), 故已有凍結內容而為null者即以全部K線算得; 已有凍結內容而無此欄者不是本套件所寫, 無從得知當初之期間, 拒絕而不猜
+//  記有期間物件者一律沿用(含尚無nm者, 如只以opt.series寫入過之工作根), 同先前各版
+let frozenNmPeriodOf = (meta) => {
+    if (isPlainObj(meta.nmPeriod)) {
+        return meta.nmPeriod
+    }
+    if (Object.keys(meta.nm).length === 0 && Object.keys(meta.optMethod).length === 0) {
+        return undefined
+    }
+    if (meta.nmPeriod === undefined) {
+        throw new Error('invalid cfg.root: must have nmPeriod in meta/params.json which already has frozen nm or optMethod; use opt.recalibrate or a new work root')
+    }
+    return null
+}
+
+
+//chkSeriesArr, 檢核外部序列: 須為非空陣列且各列有有效之time與param鍵
+let chkSeriesArr = (key, arr) => {
+    if (!isearr(arr)) {
+        throw new Error(`opt.series.${key}須為非空陣列[{time,param}]`)
+    }
+    for (let i = 0; i < arr.length; i++) {
+        if (!istime(get(arr[i], 'time', '')) || !haskey(arr[i], 'param')) {
+            throw new Error(`opt.series.${key}[${i}]須為{time:'YYYY-MM-DDTHH:mm:ss',param}`)
+        }
+    }
+}
+
+
+//chkIds, 檢核opt.only、opt.exclude之各id皆屬本次之定義; 訊息只列不認得之個數, 不列傳入之名稱
+let chkIds = (ids, defs, name) => {
+    let known = new Set(map(defs, 'id'))
+    let n = filter(ids, (id) => !known.has(id)).length
+    if (n > 0) {
+        throw new Error(`invalid ${name}: must only have ids of the definitions (${n} unknown)`)
+    }
+}
+
+
+//dropOf, 定義不須讀數據即可判定不計算之理由; 要計算者回傳null
+let dropOf = (cfg, { only, exclude }, def) => {
+    if (only !== null && !includes(only, def.id)) {
+        return '不在opt.only'
+    }
+    if (exclude !== null && includes(exclude, def.id)) {
+        return '列於opt.exclude'
+    }
+    if (def.cointpe === 'index' && !cfg.useIndex) {
+        return 'useIndex為false'
+    }
+    return null
+}
+
+
+//errNoDefs, 沒有任何定義可計算且無opt.series之錯誤
+let errNoDefs = (dropped) => new Error(`無可計算之參數定義(dropped: ${JSON.stringify(dropped)})`)
+
+
+//chkOutKeys, 定義之輸出不得與價格或溢價指數K線檔同名: 輸出鍵為`<cointpe>_<keyKind>_<keyIn>_<keyOut>_<method>_<期別>`(期別於計算後才知), 其前段為K線檔名之起首者即拒
+let chkOutKeys = (cfg, defs, name) => {
+    for (let def of defs) {
+        for (let m of def.methods) {
+            for (let d of m.deals) {
+                let head = `${def.cointpe}_${def.keyKind}_${d.keyIn}_${d.keyOut}_${m.method}_`
+                if (klineKeysOf(cfg).some((k) => k.startsWith(head.toLowerCase()))) {
+                    throw new Error(`invalid ${name}.defs: must not output a series named as a K-line file (<name>_price_<interval>, <name>_index_<interval>)`)
+                }
+            }
+        }
+    }
+}
+
+
+/**
+ * 讀取並檢核buildParams之全部選項(不讀檔、不寫檔；buildParams與createPipeline之prepare共用，後者於抓取數據之前先檢)
+ *
+ * 可預先判定者皆於此拒絕：依id與cfg.useIndex取捨後沒有任何定義、亦無opt.series者throw無可計算之訊息(依數據之欄位才知道者仍於計算時判)；opt.series之鍵或定義之輸出與價格、溢價指數K線檔同名(不分大小寫)者throw(見paramsState.mjs之isKlineKey)
+ *
+ * @function
+ * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
+ * @param {Object} opt 輸入buildParams之設定物件，undefined與null為未給
+ * @param {String} [name='opt'] 輸入錯誤訊息所用之設定物件名稱(程式常數)，預設'opt'
+ * @returns {Object} 回傳{nmScope,nmStat,nmPeriod,defs,only,exclude,kp,series,calibrateIndex,recalibrate,useShowLog}：nmScope、nmStat、only、exclude未給者為null；nmPeriod未給者為undefined、'all'為null；defs為正規化後之定義陣列(含opt.extraDefs)；kp為method對應之計算函數；series為[鍵,值]陣列
+ * @example
+ *
+ * let o = readParamsOpt({ intervalSec: 14400, timeZone: 'Asia/Taipei', useIndex: true }, { only: ['price_ohlc_rsi'], nmPeriod: 'all' })
+ * console.log(o.only.join(','), o.nmPeriod, o.defs.length, o.recalibrate)
+ * // => price_ohlc_rsi null 39 false
+ *
+ */
+let readParamsOpt = (cfg, opt, name = 'opt') => {
+    let rd = getOptReader('w-trade-strategy buildParams', opt, { name })
+    rd.assertOpt()
+
+    let { nmScope, nmStat } = readNmOpt(rd)
+
+    //nmPeriod, 格式與先後檢核後, 其界線另檢牆鐘(落在cfg.timeZone之空窗或重複之小時即throw)
+    let nmPeriod = readNmPeriod(rd, name)
+    if (nmPeriod) {
+        chkWallClockBound(nmPeriod.timeStart, cfg.timeZone, `${name}.nmPeriod.timeStart`)
+        chkWallClockBound(nmPeriod.timeEnd, cfg.timeZone, `${name}.nmPeriod.timeEnd`)
+    }
+
+    //defs, 空陣列為未給(候選清單)
+    let defsIn = rd.strict('defs', [], Array.isArray, 'an array of definitions')
+    let extra = rd.strict('extraDefs', [], Array.isArray, 'an array of definitions')
+    let defs = map([...(defsIn.length > 0 ? defsIn : CATALOG), ...extra], validateDef)
+
+    //only, exclude, 範圍選項: 空陣列之only為一項都不選
+    let only = optStrs(rd, 'only')
+    let exclude = optStrs(rd, 'exclude')
+    chkIds(only, defs, `${name}.only`)
+    chkIds(exclude, defs, `${name}.exclude`)
+
+    //kp, 每根K線之秒數(cfg.intervalSec, 4hr為14400)併入每次calc呼叫(根數為本): 各calc週期表之根數不變, 期別標籤(輸出key之period) = 根數 × 每根秒數
+    let kp = buildKp(optObj(rd, 'calcs') ?? {}, { intervalSec: cfg.intervalSec })
+
+    //series, 直接給陣列者先檢; 給函數者於寫出時才取得(可讀取本次寫出之序列), 屆時再檢
+    let series = Object.entries(optObj(rd, 'series') ?? {})
+    for (let [key, arr] of series) {
+        if (!isestr(key) || /[\\/]/.test(key)) {
+            throw new Error(`opt.series之key[${key}]無效`)
+        }
+        if (isKlineKey(cfg, key)) {
+            throw new Error(`invalid ${name}.series: must not have a key named as a K-line file (<name>_price_<interval>, <name>_index_<interval>)`)
+        }
+        if (!isfun(arr)) {
+            chkSeriesArr(key, arr)
+        }
+    }
+
+    let calibrateIndex = optBol(rd, 'calibrateIndex', true)
+    let recalibrate = optBol(rd, 'recalibrate', false)
+    let useShowLog = optBol(rd, 'useShowLog', false)
+
+    //check, 不須讀數據即知沒有任何可計算者, 與輸出和K線檔同名者
+    let drops = map(defs, (def) => ({ id: def.id, reason: dropOf(cfg, { only, exclude }, def) }))
+    if (series.length === 0 && drops.every((v) => v.reason !== null)) {
+        throw errNoDefs(drops)
+    }
+    chkOutKeys(cfg, filter(defs, (def, i) => drops[i].reason === null), name)
+
+    return {
+        nmScope,
+        nmStat,
+        nmPeriod,
+        defs,
+        only,
+        exclude,
+        kp,
+        series,
+        calibrateIndex,
+        recalibrate,
+        useShowLog,
+    }
+}
+
+
 /**
  * 由K線序列計算指標參數(因子)序列並儲存至cfg.fds.param
  *
@@ -475,8 +663,14 @@ let readMetaParams = (fp) => {
  * 各定義經三道過濾: cfg.useIndex為false時剔除cointpe為'index'者；數據缺少定義fields任一欄位者剔除(供僅有OHLC之股價等數據)；opt.only/opt.exclude依id取捨
  * z-score正規化之nm(avg,std)由數據自算並凍結於cfg.fds.meta/params.json，之後重算參數時沿用凍結值(數據延長不致使既有策略之門檻失真)；opt.recalibrate為true時重算
  * meta/params.json只有不存在時才視為新建之工作根：讀不到者(權限、占用、開檔數過多等)throw `can not read meta/params.json`(系統錯誤碼於err.code)，內容無法解析或不是本套件所寫之形狀者throw `invalid meta/params.json: must be the file this package wrote, or not exist`(須為物件；nm與optMethod為物件；nm各項為物件、其avg為有限數值、std為大於0之有限數值，有byPeriod者各期別同；nmPeriod為null或未記，或含timeStart與timeEnd之物件)；皆先於任何寫檔、不重算不覆寫(凍結值無法由數據回復)，opt.recalibrate為true時亦然；確定要重建者自行刪除該檔後重跑
- * 定義自帶之nm(deal.nm，avg與std皆為數值或數字字串者視為自帶)直接採用並凍結，不由數據計算：採用前檢查，avg非有限數值、std非大於0之有限數值、有byPeriod而非物件或其任一期別不合者(各值之型別須為數值，數字字串亦為不合；讀回該檔時則照收，以相容先前版本所寫者)，依序throw `invalid deal.nm.avg: must be a finite number`、`invalid deal.nm.std: must be a finite number greater than 0`、`invalid deal.nm.byPeriod: must be an object of { avg, std } with a finite avg and a finite std > 0`(不含輸入值)，先於任何寫檔(含口徑標記與其他定義之序列)；keyIn不在該定義之keysIn內者(無對應序列，不經dataConvert檢核)亦同，以免寫入後其後各次執行皆因該檔被拒；meta已凍結該項者沿用凍結值，不檢查定義之值(opt.recalibrate為true時檢查)
+ * 定義自帶之nm(deal.nm，null與undefined為未自帶)直接採用並凍結，不由數據計算：採用前檢查，不為非空物件、avg非有限數值、std非大於0之有限數值、有byPeriod而非物件或其任一期別不合者(各值之型別須為數值，數字字串亦為不合；讀回該檔時則照收，以相容先前版本所寫者)，依序throw `invalid deal.nm: must be an object of { avg, std }`、`invalid deal.nm.avg: must be a finite number`、`invalid deal.nm.std: must be a finite number greater than 0`、`invalid deal.nm.byPeriod: must be an object of { avg, std } with a finite avg and a finite std > 0`(不含輸入值)，先於任何讀檔與寫檔；keyIn不在該定義之keysIn內者(無對應序列，不經dataConvert檢核)亦同，以免寫入後其後各次執行皆因該檔被拒；meta已凍結該項者沿用凍結值，但定義之值照樣檢查(原本: 不檢查；使用方須配合: 給了者須為有效值)
+ * 未完成標記(cfg.fds.meta/params.incomplete.json)：於第一個序列檔之前寫下，內含本次要處理之定義id與外部序列鍵，meta/params.json寫成後移除；中斷或失敗者標記仍在，普測、求解與重算皆拒絕執行，重新執行本函數即可。重跑只處理部分定義者由標記剔除已處理者，剔完才移除；未剔完者列於回傳之incomplete。param夾沒有任何json檔者視為已清空，不沿用前次之標記。原本: 無標記，中斷後新舊序列與凍結值混存而後續階段照讀
+ * 各定義所依據之K線檔(價格或溢價指數)之內容雜湊記於cfg.fds.meta/paramsSource.json：K線檔其後改變者，普測與求解拒絕執行，須重新執行本函數(只重算部分定義者，其餘定義仍算舊K線)；外部序列之來源無從得知，不記
+ * opt.series之鍵與定義之輸出不得與價格、溢價指數K線檔同名(不分大小寫；讀取端以param夾優先於ohlc夾，同名者即被當成K線)
  * nm之算法：指標一律以全部K線計算(同寫出之序列，起點為資料起點)，nm只取時間落於opt.nmPeriod(預設訓練期；含頭含尾)內之指標值統計，故寫出之序列於該期間內即為標準化(依nmStat之定義中心0、尺度1)；opt.nmPeriod是統計窗而非計算範圍，窗前之K線供指標暖機與累積；nm期間內無K線即throw
+ * nm期間凍結於meta/params.json之nmPeriod(null為全部K線)：已有凍結之nm或optMethod者一律沿用所記之期間，本次所給不同者log一行，須opt.recalibrate才改；故首次以nmPeriod為'all'建立者，其後未給opt.nmPeriod時沿用全部K線。原本: nmPeriod為null者一律當成尚未凍結，其後未給時改用cfg.train，同一工作根即混有兩種期間之nm，且nmPeriod被改寫為訓練期; 使用方須配合: 曾以1.0.89以前之版本先給'all'、其後未給而重跑之工作根，其nmPeriod已改寫為訓練期而無從分辨，須以opt.recalibrate重算
+ * meta/params.json已有凍結之nm或optMethod而無nmPeriod者(不是本套件所寫)無從得知當初之期間，throw `invalid cfg.root: must have nmPeriod in meta/params.json which already has frozen nm or optMethod; use opt.recalibrate or a new work root`
+ * 全部選項之檢核先於口徑標記、建夾、讀檔與寫檔；opt給了而非一般物件者throw `invalid opt: must be a readable object`
  * 指標(含opt.calcs之自訂method)須為因果者(各時刻之值只用該時刻與其前之資料)，否則窗內之值含窗後資訊(寫出之序列亦然)
  * 無任何值之期(根數不足、期間內未曾成立之門檻)不留序列檔：寫出後移除param/內內容解析後為長度0之陣列之json檔(含舊版本寫出者與本次未處理之定義者；其他檔不動)，其鍵不列入keys；有移除時另記於meta/params.json之emptyKeys並隨回傳列出(只列本次移除者)，無移除時兩處皆無此欄
  * nm之取法有二軸(皆選配，預設即現行): opt.nmScope為'key'(預設)時同一輸出欄(`${id}|${method}|${keyIn}|${keyOut}`)之各期別共用一組nm，為'period'時另依各期別各自算一組(meta.nm[鍵] = {avg,std,byPeriod:{期別標籤:{avg,std}}}，頂層為各期別攤平之值，供無對應期別時沿用；byPeriod只收有效值至少50筆(固定下限，不設選項)且尺度大於0之期別，其餘期別沿用頂層；於本套件外自行以meta.nm正規化新數據者須依期別取byPeriod，只讀頂層會與寫出之序列不一致)；opt.nmStat為'meanStd'(預設)時取平均與標準差，為'medianIqr'時取中位數與(q75 − q25) ÷ 1.349(尺度不可用者先退回平均與標準差，仍不行為{avg:0,std:1})，後者對重尾較穩健
@@ -491,19 +685,19 @@ let readMetaParams = (fp) => {
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
  * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {Array} [opt.defs] 輸入參數定義陣列，未給時用內建目錄
- * @param {Array} [opt.extraDefs=[]] 輸入追加之參數定義陣列
- * @param {Array} [opt.only] 輸入只計算之定義id陣列
- * @param {Array} [opt.exclude] 輸入排除之定義id陣列
- * @param {Object} [opt.calcs] 輸入method對應之自訂計算函數物件，簽章(arr, keyIn, optMethod) => rrs(各期{period,len,vs})
- * @param {Object} [opt.series] 輸入外部序列物件{key:[{time,param}]}(值亦可為async (cfg, key) => 陣列之函數)，直接寫入param資料夾
- * @param {String|Object} [opt.nmPeriod] 輸入nm與index側校正之統計期間(指標值取入統計之時間窗，指標仍以全部K線計算)，'all'為全部，物件為{timeStart,timeEnd}，預設cfg.train；物件之timeStart、timeEnd落在cfg.timeZone之空窗或重複之小時即throw `invalid opt.nmPeriod.<timeStart|timeEnd>: must not be in a skipped or repeated hour of cfg.timeZone`(先於口徑標記、建夾與讀檔)
+ * @param {Array} [opt.defs] 輸入參數定義陣列，未給或空陣列時用內建目錄；給了而非陣列者throw `invalid opt.defs: must be an array of definitions`
+ * @param {Array} [opt.extraDefs=[]] 輸入追加之參數定義陣列；給了而非陣列者throw(訊息之名稱為opt.extraDefs)
+ * @param {Array} [opt.only] 輸入只計算之定義id陣列(含opt.extraDefs之定義)，未給為全部，空陣列為一項都不選(只寫opt.series；亦無opt.series者throw無可計算之訊息)；給了而不是由非空字串組成之陣列者throw `invalid opt.only: must be an array of non-empty strings`，含不屬於本次定義之id者throw `invalid opt.only: must only have ids of the definitions (<個數> unknown)`(不列傳入之名稱)
+ * @param {Array} [opt.exclude] 輸入排除之定義id陣列，未給或空陣列為不排除；檢核同opt.only(訊息之名稱為opt.exclude)
+ * @param {Object} [opt.calcs] 輸入method對應之自訂計算函數物件，簽章(arr, keyIn, optMethod) => rrs(各期{period,len,vs})；給了而非一般物件者throw `invalid opt.calcs: must be an object`
+ * @param {Object} [opt.series] 輸入外部序列物件{key:[{time,param}]}(值亦可為async (cfg, key) => 陣列之函數)，直接寫入param資料夾；給了而非一般物件者throw `invalid opt.series: must be an object`；鍵名與直接給之陣列先於任何寫檔檢核，函數之回傳值於寫出該序列時才檢；與K線檔同名之鍵throw `invalid opt.series: must not have a key named as a K-line file (<name>_price_<interval>, <name>_index_<interval>)`
+ * @param {String|Object} [opt.nmPeriod] 輸入nm與index側校正之統計期間(指標值取入統計之時間窗，指標仍以全部K線計算)，'all'為全部，物件為{timeStart,timeEnd}(時間字串且timeStart早於timeEnd；另認得timeEndByMode而不使用，故可直接傳入cfg.train，含其他鍵即throw `invalid opt.nmPeriod: must only have keys timeStart, timeEnd, timeEndByMode`)，未給(undefined、null)為cfg.train(無則全部)；其他值即throw `invalid opt.nmPeriod: must be 'all' or an object of time strings timeStart and timeEnd with timeStart earlier than timeEnd`；meta/params.json已凍結者沿用其期間(見上)；物件之timeStart、timeEnd落在cfg.timeZone之空窗或重複之小時即throw `invalid opt.nmPeriod.<timeStart|timeEnd>: must not be in a skipped or repeated hour of cfg.timeZone`(先於口徑標記、建夾與讀檔)
  * @param {String} [opt.nmScope='key'] 輸入nm之範圍，'key'為同一輸出欄之各期別共用一組，'period'為各期別各自一組(凍結於meta，見上)，預設'key'
  * @param {String} [opt.nmStat='meanStd'] 輸入nm之統計取法，'meanStd'為平均與標準差，'medianIqr'為中位數與(q75 − q25) ÷ 1.349(凍結於meta，見上)，預設'meanStd'
- * @param {Boolean} [opt.calibrateIndex=true] 輸入是否校正index側optMethod布林值
- * @param {Boolean} [opt.recalibrate=false] 輸入是否捨棄meta內凍結之nm與optMethod重算布林值
- * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示log布林值
- * @returns {Promise} 回傳Promise，resolve為{nKeys,keys,defs,dropped,calibrated,nmComputed,meta,nmScope,nmStat}，nmScope與nmStat為本次實際採用(新建取opt、已凍結者為凍結值)之取法；本次有移除空序列檔時另含emptyKeys(移除之鍵陣列)
+ * @param {Boolean} [opt.calibrateIndex=true] 輸入是否校正index側optMethod布林值；給了而非布林者throw `invalid opt.calibrateIndex: must be a boolean`
+ * @param {Boolean} [opt.recalibrate=false] 輸入是否捨棄meta內凍結之nm與optMethod重算布林值；給了而非布林者throw `invalid opt.recalibrate: must be a boolean`
+ * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示log布林值；給了而非布林者throw `invalid opt.useShowLog: must be a boolean`
+ * @returns {Promise} 回傳Promise，resolve為{nKeys,keys,defs,dropped,calibrated,nmComputed,meta,nmScope,nmStat}，nmScope與nmStat為本次實際採用(新建取opt、已凍結者為凍結值)之取法；本次有移除空序列檔時另含emptyKeys(移除之鍵陣列)；前次未完成之定義或外部序列而本次未處理者另含incomplete({defs,series})
  * @example
  * need test in nodejs.
  *
@@ -512,70 +706,52 @@ let readMetaParams = (fp) => {
  */
 let buildParams = async (cfg, opt = {}) => {
 
-    let useShowLog = get(opt, 'useShowLog', false) === true
+    //選項檢核(先於口徑標記、建夾、讀檔與寫檔; 給了而無效即throw)
+    let { nmScope: nmScopeOpt, nmStat: nmStatOpt, nmPeriod: nmPeriodOpt, defs, only, exclude, kp, series, calibrateIndex, recalibrate, useShowLog } = readParamsOpt(cfg, opt)
     let log = (...args) => {
         if (useShowLog) {
             console.log(...args)
         }
     }
 
-    //nmScopeOpt, nmStatOpt, 選項檢核(先於任何建夾與寫檔; 給了而無效即throw, 未給為null)
-    let { nmScope: nmScopeOpt, nmStat: nmStatOpt } = resolveNmOpt(opt)
-
-    //nmPeriodOpt, opt.nmPeriod只讀一次; 給了物件時先取其timeStart、timeEnd之快照(各只讀一次, 檢核之值即使用之值), 其界線先檢牆鐘(落在cfg.timeZone之空窗或重複之小時即throw, 訊息不含輸入值; 先於口徑標記、建夾與讀檔; 其餘寫法之檢核仍於resolveNmPeriod)
-    let nmPeriodOpt = get(opt, 'nmPeriod', null)
-    if (iseobj(nmPeriodOpt)) {
-        nmPeriodOpt = { timeStart: nmPeriodOpt.timeStart, timeEnd: nmPeriodOpt.timeEnd }
-        chkWallClockBound(nmPeriodOpt.timeStart, cfg.timeZone, 'opt.nmPeriod.timeStart')
-        chkWallClockBound(nmPeriodOpt.timeEnd, cfg.timeZone, 'opt.nmPeriod.timeEnd')
-    }
-
     //basisWrite, 工作根之口徑檢查(先於任何建夾與寫檔; 不一致或無標記而已有產物即throw), 須寫標記者於計算前寫入
     let basisWrite = checkBasis(cfg, 'params')
 
+    //check, K線檔須為完整之輸出
+    chkOhlcDone(cfg)
+
     //fds
-    let fdOhlc = cfg.fds.ohlc
     let fdParam = ensureFolder(cfg.fds.param, 'cfg.fds.param')
     let fdMeta = ensureFolder(cfg.fds.meta, 'cfg.fds.meta')
 
-    //arrP, arrI
-    let arrP = readJsonOr(path.resolve(fdOhlc, `${cfg.keyOhlc}.json`), null)
+    //arrP, arrI, hashes: 序列與其檔案內容之雜湊取自同一份位元組(雜湊記為各定義所依據之來源)
+    let hashes = {}
+    let { arr: arrP, hash: hashP } = readKline(cfg, cfg.keyOhlc)
     if (!isearr(arrP)) {
         throw new Error(`尚無K線序列[${cfg.keyOhlc}], 請先執行buildOhlc`)
     }
+    hashes.price = hashP
     let arrI = null
     if (cfg.useIndex) {
-        arrI = readJsonOr(path.resolve(fdOhlc, `${cfg.keyIndex}.json`), null)
+        let r = readKline(cfg, cfg.keyIndex)
+        arrI = r.arr
         if (!isearr(arrI)) {
             throw new Error(`尚無溢價指數序列[${cfg.keyIndex}], 請先執行buildOhlc`)
         }
+        hashes.index = r.hash
     }
 
-    //defs
-    let defsIn = isearr(get(opt, 'defs')) ? opt.defs : CATALOG
-    let extra = get(opt, 'extraDefs', [])
-    if (!Array.isArray(extra)) {
-        throw new Error(`opt.extraDefs須為陣列`)
-    }
-    let defs = map([...defsIn, ...extra], validateDef)
+    //ses, 本次寫入(未完成標記與來源紀錄; 前次者不合即throw, 先於任何寫檔)
+    let ses = openParams(cfg)
 
     //filter
     let dropped = []
     let fieldsP = fieldsOf(arrP)
     let fieldsI = arrI ? fieldsOf(arrI) : new Set()
-    let only = get(opt, 'only', null)
-    let exclude = get(opt, 'exclude', null)
     defs = filter(defs, (def) => {
-        if (isearr(only) && !includes(only, def.id)) {
-            dropped.push({ id: def.id, reason: '不在opt.only' })
-            return false
-        }
-        if (isearr(exclude) && includes(exclude, def.id)) {
-            dropped.push({ id: def.id, reason: '列於opt.exclude' })
-            return false
-        }
-        if (def.cointpe === 'index' && !cfg.useIndex) {
-            dropped.push({ id: def.id, reason: 'useIndex為false' })
+        let reason = dropOf(cfg, { only, exclude }, def)
+        if (reason !== null) {
+            dropped.push({ id: def.id, reason })
             return false
         }
         let fields = def.cointpe === 'index' ? fieldsI : fieldsP
@@ -603,12 +779,11 @@ let buildParams = async (cfg, opt = {}) => {
         }
         return true
     })
-    if (defs.length === 0 && !iseobj(get(opt, 'series'))) {
-        throw new Error(`無可計算之參數定義(dropped: ${JSON.stringify(dropped)})`)
+    if (defs.length === 0 && series.length === 0) {
+        throw errNoDefs(dropped)
     }
 
-    //kp, 每根K線之秒數(cfg.intervalSec, 4hr為14400)併入每次calc呼叫(根數為本): 各calc週期表之根數不變, 期別標籤(輸出key之period) = 根數 × 每根秒數
-    let kp = buildKp(get(opt, 'calcs', {}), { intervalSec: cfg.intervalSec })
+    //各定義之method須有對應之計算函數
     for (let def of defs) {
         for (let m of def.methods) {
             if (!haskey(kp, m.method)) {
@@ -619,26 +794,10 @@ let buildParams = async (cfg, opt = {}) => {
 
     //meta, 新建或opt.recalibrate重算者自空白起
     let metaNew = false
-    if (meta === null || get(opt, 'recalibrate', false) === true) {
+    if (meta === null || recalibrate) {
         meta = { nm: {}, optMethod: {}, nmPeriod: null }
         metaNew = true
     }
-
-    //ownNms, 本次將採用(meta尚未凍結者)之定義自帶之nm; 檢查先於任何寫檔(含口徑標記與其他定義之序列), 採用者即檢查所得之值
-    let ownNms = new Map()
-    for (let def of defs) {
-        for (let m of def.methods) {
-            for (let d of m.deals) {
-                let own = haskey(meta.nm, nmKeyOf(def, m.method, d.keyIn, d.keyOut)) ? null : ownNmOf(d.nm)
-                if (own) {
-                    ownNms.set(d, own)
-                }
-            }
-        }
-    }
-
-    //basis, 非預設口徑之工作根首次建立時寫入口徑標記(檢查已於函數開頭完成; 寫入於任何序列檔之前, 以重讀 → 比對 → 寫入防他行程同時寫入不同口徑)
-    commitBasis(cfg, basisWrite)
 
     //omitIv, 去除optMethod內之intervalSec(每根秒數一律由buildKp注入cfg.intervalSec, 不作dataCalibrate之搜尋參數, 亦不凍結於meta)
     let omitIv = (om) => omit(om, ['intervalSec'])
@@ -663,14 +822,21 @@ let buildParams = async (cfg, opt = {}) => {
         }
     }
     let nmUseNew = nmScope !== 'key' || nmStat !== 'meanStd'
-    let nmPeriodWant = resolveNmPeriod(cfg, { nmPeriod: nmPeriodOpt })
-    let nmPeriod = meta.nmPeriod ? meta.nmPeriod : nmPeriodWant
-    if (meta.nmPeriod && nmPeriodWant && (meta.nmPeriod.timeStart !== nmPeriodWant.timeStart || meta.nmPeriod.timeEnd !== nmPeriodWant.timeEnd)) {
-        log(`沿用meta凍結之nm期間[${meta.nmPeriod.timeStart}~${meta.nmPeriod.timeEnd}](本次指定[${nmPeriodWant.timeStart}~${nmPeriodWant.timeEnd}]未採, 須opt.recalibrate才重算)`)
+
+    //nmPeriod, meta已凍結者沿用, 未凍結者取本次之期間(未給opt.nmPeriod者為cfg.train, 無則全部)
+    let nmPeriodWant = nmPeriodOpt !== undefined ? nmPeriodOpt : resolveNmPeriod(cfg, {})
+    let nmPeriodHad = frozenNmPeriodOf(meta)
+    let nmPeriod = nmPeriodHad !== undefined ? nmPeriodHad : nmPeriodWant
+    let textOfPeriod = (p) => p === null ? '全部K線' : `${p.timeStart}~${p.timeEnd}`
+    if (textOfPeriod(nmPeriod) !== textOfPeriod(nmPeriodWant)) {
+        log(`沿用meta凍結之nm期間[${textOfPeriod(nmPeriod)}](本次指定[${textOfPeriod(nmPeriodWant)}]未採, 須opt.recalibrate才重算)`)
     }
     if (sliceByPeriod(arrP, nmPeriod).length === 0 || (arrI && sliceByPeriod(arrI, nmPeriod).length === 0)) {
         throw new Error(`nm期間[${JSON.stringify(nmPeriod)}]內無K線數據`)
     }
+
+    //basis, 非預設口徑之工作根首次建立時寫入口徑標記(檢查已於函數開頭完成; 寫入於全部檢核之後、任何序列檔之前, 以重讀 → 比對 → 寫入防他行程同時寫入不同口徑)
+    commitBasis(cfg, basisWrite)
 
     //nm期間為指標值之統計窗, 不是計算範圍: 指標自資料起點以K線計算(同寫出之序列; 累積量類之值與暖機段皆一致), nm與index側校正只取窗內(含頭含尾)之值
     //inWin, calc之回傳各期只留窗內之值(nmPeriod為null者全部)
@@ -681,7 +847,6 @@ let buildParams = async (cfg, opt = {}) => {
 
     //Pass A: index側optMethod校正(nm依賴optMethod, 故先做)
     let calibrated = []
-    let calibrateIndex = get(opt, 'calibrateIndex', true) !== false
     for (let def of defs) {
         if (def.cointpe !== 'index') {
             continue
@@ -729,6 +894,16 @@ let buildParams = async (cfg, opt = {}) => {
         }
     }
 
+    //begin, 於第一個序列檔之前寫下未完成標記(只寫一次): 其後中斷或失敗者序列與meta/params.json之凍結值可能新舊混存, 讀取端據以拒絕
+    let doing = { defs: map(defs, 'id'), series: map(series, 0) }
+    let begun = false
+    let begin = () => {
+        if (!begun) {
+            ses.begin(doing)
+            begun = true
+        }
+    }
+
     //Pass B: nm(缺者以全部K線計算指標、取nm期間內之值統計)與寫出序列
     let nmComputed = []
     for (let def of defs) {
@@ -751,8 +926,8 @@ let buildParams = async (cfg, opt = {}) => {
                 if (haskey(meta.nm, nk)) {
                     continue
                 }
-                if (ownNms.has(d)) {
-                    meta.nm[nk] = ownNms.get(d)
+                if (d.nm !== null) {
+                    meta.nm[nk] = d.nm //檢核定義時已檢查
                     continue
                 }
                 need = true
@@ -820,6 +995,7 @@ let buildParams = async (cfg, opt = {}) => {
 
         //write
         log(`寫出序列: ${def.id}`)
+        begin()
         await wdt.dataConvert(cfg.name, cfg.symbol, cfg.interval, def.cointpe, def.keyKind, methods, arrSrc, kpDef, fdParam, {
             funAddKeysIn: def.funAddKeysIn,
             keysIn: def.keysIn,
@@ -827,32 +1003,19 @@ let buildParams = async (cfg, opt = {}) => {
     }
 
     //series, 外部序列直接寫入
-    let series = get(opt, 'series', null)
     let seriesKeys = []
-    if (iseobj(series)) {
-        for (let key of Object.keys(series)) {
-            if (!isestr(key) || /[\\/]/.test(key)) {
-                throw new Error(`opt.series之key[${key}]無效`)
-            }
-            let arr = series[key]
-            if (isfun(arr)) {
-                arr = await arr(cfg, key)
-            }
-            if (!isearr(arr)) {
-                throw new Error(`opt.series.${key}須為非空陣列[{time,param}]`)
-            }
-            for (let i = 0; i < arr.length; i++) {
-                if (!istime(get(arr[i], 'time', '')) || !haskey(arr[i], 'param')) {
-                    throw new Error(`opt.series.${key}[${i}]須為{time:'YYYY-MM-DDTHH:mm:ss',param}`)
-                }
-            }
-            writeJson(path.resolve(fdParam, `${key}.json`), map(arr, (v) => ({ time: v.time, param: v.param })), { format: false, name: 'cfg.fds.param' })
-            seriesKeys.push(key)
+    for (let [key, arr] of series) {
+        if (isfun(arr)) {
+            arr = await arr(cfg, key)
+            chkSeriesArr(key, arr)
         }
+        begin()
+        writeJson(path.resolve(fdParam, `${key}.json`), map(arr, (v) => ({ time: v.time, param: v.param })), { format: false, name: 'cfg.fds.param' })
+        seriesKeys.push(key)
     }
 
     //emptyKeys, 寫出後移除param/內之空序列檔(根數不足之期、期間內未曾成立之門檻; 含舊版本寫出者與本次未處理之定義者): 下游(w-data-tdprovide)讀入param/全部序列且拒收空陣列
-    let emptyKeys = removeEmptyArrayJsons(fdParam)
+    let emptyKeys = removeEmptyArrayJsons(fdParam, 'cfg.fds.param')
     if (emptyKeys.length > 0) {
         log(`移除空序列檔${emptyKeys.length}個(無值之期)`)
     }
@@ -878,6 +1041,12 @@ let buildParams = async (cfg, opt = {}) => {
     meta.at = nowIso()
     writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
 
+    //incomplete, 記下各定義所依據之K線檔並移除未完成標記; 前次未完成而本次未處理者仍留於標記
+    let incomplete = ses.finish({ ...doing, sources: fromPairs(map(defs, (def) => [def.id, { cointpe: def.cointpe, hash: hashes[def.cointpe] }])) })
+    if (incomplete !== null) {
+        log(`前次未完成而本次未處理: 定義[${incomplete.defs.join(',')}], 外部序列[${incomplete.series.join(',')}]; 須再執行buildParams處理之(或清空param夾後全部重算), 其間普測、求解與重算皆拒絕執行`)
+    }
+
     let keys = listJsonKeys(fdParam)
     return {
         nKeys: keys.length,
@@ -885,6 +1054,7 @@ let buildParams = async (cfg, opt = {}) => {
         defs: map(defs, 'id'),
         dropped,
         ...(emptyKeys.length > 0 ? { emptyKeys } : {}),
+        ...(incomplete !== null ? { incomplete } : {}),
         calibrated,
         nmComputed: nmComputed.length,
         meta,
@@ -894,5 +1064,5 @@ let buildParams = async (cfg, opt = {}) => {
 }
 
 
-export { buildKp, validateDef, fieldsOf, sliceByPeriod, nmKeyOf, resolveNmPeriod, resolveNmOpt, nmOfStat, nmByPeriodOf }
+export { readParamsOpt, buildKp, validateDef, fieldsOf, sliceByPeriod, nmKeyOf, resolveNmPeriod, resolveNmOpt, nmOfStat, nmByPeriodOf }
 export default buildParams

@@ -238,14 +238,14 @@ describe('api-fetchBinance(與w-dwdata-binance之對接)', function() {
         }
     })
 
-    it('opt.allowGaps只有明給false為嚴格(K3): 未給、undefined、null、true、字串、數字、物件、opt本身為null皆視為預設放行(記錄並提示一則)', async function() {
+    it('opt.allowGaps未給、undefined、null、true與opt本身為null皆為預設放行(記錄並提示一則); 給了而非布林者拒絕且不改既有檔(TS-44; 原本視為放行)', async function() {
         this.timeout(120000)
         let { build } = gapEnv()
         try {
             let { c } = await build('gap-k3', 'both')
             let want = [msgWarnOf('price gaps: 1, index gaps: 3')]
             let ref = null
-            for (let v of [undefined, null, true, 'false', 0, '', 1, {}, []]) {
+            for (let v of [undefined, null, true]) {
                 let ro = null
                 let ws = await capWarn(async () => {
                     ro = await buildOhlc(c, { allowGaps: v })
@@ -258,6 +258,11 @@ describe('api-fetchBinance(與w-dwdata-binance之對接)', function() {
                 await buildOhlc(c, null)
             })
             assert.deepStrictEqual(wn, want)
+            let s0 = [c.fds.ohlc, c.fds.meta].map((fd) => fs.readdirSync(fd).sort().map((f) => [f, fs.readFileSync(path.resolve(fd, f), 'utf8')]))
+            for (let v of ['false', 0, '', 1, {}, []]) {
+                await assert.rejects(buildOhlc(c, { allowGaps: v }), (e) => e.message === 'invalid opt.allowGaps: must be a boolean', JSON.stringify(v))
+            }
+            assert.deepStrictEqual([c.fds.ohlc, c.fds.meta].map((fd) => fs.readdirSync(fd).sort().map((f) => [f, fs.readFileSync(path.resolve(fd, f), 'utf8')])), s0)
         }
         finally {
             ex.skip = null
@@ -421,6 +426,19 @@ describe('api-fetchBinance(與w-dwdata-binance之對接)', function() {
         await assert.rejects(pl.prepare({ fetchOpt: o }), (e) => e instanceof Error && e.message === MSG_PROXY)
         assert.strictEqual(ex.reqs.length, 0)
         assert.ok(!fs.existsSync(pl.cfg.root), '先於任何建夾與寫檔(prepare未進入buildOhlc)')
+    })
+
+    it('prepare: 抓取完成後才轉檔(回傳之fetch為抓取之結果, K線之末根取自本次抓取之檔); 只請求本機之假交易所(TS-58)', async function() {
+        this.timeout(120000)
+        let tz = 'Asia/Taipei'
+        let dayStart = makeOtt(tz)().add(-3, 'day').format('YYYY-MM-DD')
+        let pl = createPipeline({ root: path.resolve(fdTmp, 'pipeFetch'), name: 'TST', symbol: 'TSTUSDT', interval: '4hr', timeZone: tz, dayStart })
+        ex.reqs = []
+        let r = await pl.prepare({ fetchOpt: { endpointPrice: epOf('price'), endpointIndex: epOf('index') }, paramsOpt: { only: ['price_ohlc_close'] }, cache: false })
+        assert.ok(ex.reqs.length > 0)
+        assert.deepStrictEqual(Object.keys(r).sort(), ['fetch', 'ohlc', 'params'])
+        assert.ok(r.fetch.price && r.fetch.index, '抓取之結果, 不是Promise')
+        assert.ok(pl.status().ohlc.timeLast > `${dayStart}T00:00:00`)
     })
 
     it('opt.proxy未給(R5): undefined與null視為未給, 照常下載至假交易所(請求只有4h, 資料夾與回傳同未給時)', async function() {

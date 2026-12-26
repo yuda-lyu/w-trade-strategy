@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'worker_threads'
 import createCore from './recomputeStrategies_core.mjs'
+import errTextOf from '../util/errText.mjs'
 
 
 //worker entry(parfor協定): workerData為{fdIn,fdOhlc,fdParam,timeZone,mode,target}, 序列於首次用到之求解時間窗時載入(每worker一次)
@@ -15,6 +16,6 @@ parentPort.on('message', async (m) => {
         parentPort.postMessage({ k, r })
     }
     catch (err) {
-        parentPort.postMessage({ k, err: String((err && err.stack) || err) })
+        parentPort.postMessage({ k, err: errTextOf(err) })
     }
 })

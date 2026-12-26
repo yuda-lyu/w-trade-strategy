@@ -1851,11 +1851,11 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         fs.mkdirSync(fdOutG)
         let fpGone = path.resolve(fdOutG, 'zz_gone.json.tmp-recompute')
         fs.writeFileSync(fpGone, 'x', 'utf8')
-        let rmRaw = fs.rmSync
+        let rmRaw = fs.unlinkSync //wsemi之刪檔函數經此刪除
         let nHit = 0
-        fs.rmSync = (p, ...args) => {
+        fs.unlinkSync = (p, ...args) => {
             if (path.resolve(String(p)) === fpGone && fs.existsSync(fpGone)) {
-                fs.unlinkSync(fpGone) //他程式搶先移除
+                rmRaw(fpGone) //他程式搶先移除
                 nHit += 1
             }
             return rmRaw(p, ...args)
@@ -1865,7 +1865,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             r = await rc(cfgU, { mode: 'write', fdOut: fdOutG, fdReport: path.resolve(fdTmp, 'rep-gone'), limit: 1 })
         }
         finally {
-            fs.rmSync = rmRaw
+            fs.unlinkSync = rmRaw
         }
         assert.strictEqual(nHit, 1, '前提: 刪除之前該檔已不存在')
         assert.deepStrictEqual([r.ok, r.crashed], [true, null])
@@ -1964,12 +1964,13 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         await assert.rejects(rc(base, { mode: 'verify', files: [`${secret}.json`], fdReport }), (e) => e.message === 'invalid opt.files: must be file names that exist in fdIn')
         await assert.rejects(rc(base, { mode: 'verify', fdIn: path.resolve(fdTmp, `${secret}-none`), fdReport }), (e) => e.message === 'invalid opt.fdIn: must be an existing folder')
         await assert.rejects(rc(cfgU, { mode: 'dry', unit: { rule: ruleR, units: 0 }, fdReport }), (e) => e.message === 'invalid opt.unit.units: must be a positive integer')
-        for (let tl of [0, -1, 1.5, '2x', '1.5', '0', '', ' ', true, null, NaN, {}]) {
+        for (let tl of [0, -1, 1.5, '2x', '1.5', '0', '', ' ', true, NaN, {}]) {
             await assert.rejects(rc(base, { mode: 'verify', takeLimit: tl, fdReport }), (e) => e.message === 'invalid opt.takeLimit: must be a positive integer', String(tl))
         }
-        for (let lm of ['200x', '1.5', '-1', -1, 1.5, '', ' ', true, null, NaN]) {
+        for (let lm of ['200x', '1.5', '-1', -1, 1.5, '', ' ', true, NaN]) {
             await assert.rejects(rc(base, { mode: 'verify', limit: lm, fdReport }), (e) => e.message === 'invalid opt.limit: must be a non-negative integer', String(lm)) //打錯不得默默改跑全庫
         }
+        assert.strictEqual((await rc(base, { mode: 'verify', takeLimit: null, limit: null, files: null, fdReport: path.resolve(fdTmp, 'rep-null') })).ok, true) //null為未給, 同其他入口(TS-44; 原本takeLimit、limit拒絕)
         for (let fl of [[], 'a.json', [1]]) {
             await assert.rejects(rc(base, { mode: 'verify', files: fl, fdReport }), (e) => e.message === 'invalid opt.files: must be a non-empty array of file name strings', JSON.stringify(fl))
         }

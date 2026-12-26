@@ -6,26 +6,25 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 
 
 //ASSM_ITEMS, 穩定度gate門檻之逐鍵檢測表[鍵, 讀法, 檢測範圍, 種類描述, 預設(4hr K線之90天/30天窗)]
-//  全部為一般之鍵(輸入參數之檢測機制K3): 無效(非數值、非整數、超界、Infinity、NaN、'0x10'等)視為未給而取預設, 不拋錯; 數字字串轉為數值(K4: 檢測之值即使用之值)
-//  逐鍵之歸類理由: 皆為「評估門檻或窗長」, 不決定安全、下單數量、資料口徑、寫入目標或可重現性(同輸入同門檻之結果恆相同, 退回之預設為文件載明之確定值), 故不列K3例外
+//  全部為門檻或窗長, 決定策略是否入庫: 未給取預設, 給了而無效(非數值、非整數、超界、Infinity、NaN、'0x10'等)即拋錯, 不改用預設; 數字字串轉為數值(K4: 檢測之值即使用之值)
 //  rollWindowBars、rollStepBars須為正整數: 步長0、負值或趨近0之值使滾動窗迴圈不前進(卡死並耗盡記憶體), 視為無效
 //  nBlocks上限100000: 區塊數逾此必有空塊(評估必為未涵蓋), 且逐塊配置陣列; 取界線以免誤傳極大值耗盡記憶體
 //  minRollResolved、minRollEdges、minBlockResolved、sparseMinN、sparseMinBlocks為計數門檻, 須為非負整數
 //  icirMin、posMin、blockPosMin、sparsePMax、plateauMin為比較門檻, 須為有限數值(不限範圍: 範圍外之值不致崩潰或卡死, 沿用原行為)
 let ASSM_ITEMS = [
-    ['rollWindowBars', 'int', { min: 1 }, 'a positive integer', 540],
-    ['rollStepBars', 'int', { min: 1 }, 'a positive integer', 180],
-    ['minRollResolved', 'int', { min: 0 }, 'a non-negative integer', 5],
-    ['minRollEdges', 'int', { min: 0 }, 'a non-negative integer', 4],
-    ['icirMin', 'num', {}, 'a finite number', 0.5],
-    ['posMin', 'num', {}, 'a finite number', 0.6],
-    ['nBlocks', 'int', { min: 1, max: 100000 }, 'an integer from 1 to 100000', 4],
-    ['minBlockResolved', 'int', { min: 0 }, 'a non-negative integer', 5],
-    ['blockPosMin', 'num', {}, 'a finite number', 0.5],
-    ['plateauMin', 'num', {}, 'a finite number', 0.5],
-    ['sparseMinN', 'int', { min: 0 }, 'a non-negative integer', 10],
-    ['sparsePMax', 'num', {}, 'a finite number', 0.1],
-    ['sparseMinBlocks', 'int', { min: 0 }, 'a non-negative integer', 2],
+    ['rollWindowBars', 'strictInt', { min: 1 }, 'a positive integer', 540],
+    ['rollStepBars', 'strictInt', { min: 1 }, 'a positive integer', 180],
+    ['minRollResolved', 'strictInt', { min: 0 }, 'a non-negative integer', 5],
+    ['minRollEdges', 'strictInt', { min: 0 }, 'a non-negative integer', 4],
+    ['icirMin', 'strictNum', {}, 'a finite number', 0.5],
+    ['posMin', 'strictNum', {}, 'a finite number', 0.6],
+    ['nBlocks', 'strictInt', { min: 1, max: 100000 }, 'an integer from 1 to 100000', 4],
+    ['minBlockResolved', 'strictInt', { min: 0 }, 'a non-negative integer', 5],
+    ['blockPosMin', 'strictNum', {}, 'a finite number', 0.5],
+    ['plateauMin', 'strictNum', {}, 'a finite number', 0.5],
+    ['sparseMinN', 'strictInt', { min: 0 }, 'a non-negative integer', 10],
+    ['sparsePMax', 'strictNum', {}, 'a finite number', 0.1],
+    ['sparseMinBlocks', 'strictInt', { min: 0 }, 'a non-negative integer', 2],
 ]
 
 
@@ -38,24 +37,25 @@ let ASSM_DEFAULT = Object.fromEntries(ASSM_ITEMS.map(([k, , , , def]) => [k, def
 
 
 /**
- * 依逐鍵檢測表讀取穩定度gate門檻(opt須為一般物件、只讀自有屬性; 逐鍵無效即取defs之值, 不拋錯)
+ * 依逐鍵檢測表讀取穩定度gate門檻(只讀自有屬性; 未給之鍵取defs之值)
  *
- * 只回傳表列之13個鍵(不認得之鍵不轉出, 使結果可安全結構化複製)；opt為null、undefined或非一般物件時各鍵取預設
+ * 只回傳表列之13個鍵(不認得之鍵不轉出, 使結果可安全結構化複製)；opt為null、undefined時各鍵取預設；opt給了而非一般物件者throw `invalid <name>: must be a readable object`，任一鍵給了而無效者throw `invalid <name>.<鍵>: must be <種類描述>`
  *
  * @function
  * @param {Object} opt 輸入門檻覆寫物件
  * @param {Object} [defs=ASSM_DEFAULT] 輸入各鍵之預設值物件(須含13個鍵，如sweep/common之assmDefaultOf之回傳)，預設ASSM_DEFAULT
- * @param {String} [tag='w-trade-strategy assm'] 輸入警告訊息之前綴(opt.debug為true時才輸出)，預設'w-trade-strategy assm'
+ * @param {String} [name='opt'] 輸入錯誤訊息所用之設定物件名稱(程式常數)，預設'opt'
  * @returns {Object} 回傳13個鍵之數值物件
  * @example
  *
- * let a = readAssm({ rollStepBars: 0, posMin: '0.7', nBlocks: 6 })
+ * let a = readAssm({ posMin: '0.7', nBlocks: 6 })
  * console.log(a.rollStepBars, a.posMin, a.nBlocks)
  * // => 180 0.7 6
  *
  */
-let readAssm = (opt, defs = ASSM_DEFAULT, tag = 'w-trade-strategy assm') => {
-    let rd = getOptReader(tag, opt)
+let readAssm = (opt, defs = ASSM_DEFAULT, name = 'opt') => {
+    let rd = getOptReader('w-trade-strategy assm', opt, { name })
+    rd.assertOpt()
     let o = {}
     for (let [k, kind, spec, desc] of ASSM_ITEMS) {
         o[k] = rd[kind](k, defs[k], spec, desc)
@@ -165,7 +165,7 @@ let binomTailGE = (n, k, p) => {
  * @function
  * @param {Object} base 輸入buildBaseBars之回傳
  * @param {Array} orders 輸入訂單陣列(未結者timeEnd為空字串，自動跳過)
- * @param {Object} [opt={}] 輸入門檻物件(見sweep/common之assmDefaultOf)，須為一般物件(只讀自有屬性)，null、undefined或非一般物件視為未給，預設以4hr K線之90天/30天窗為準；各鍵無效時取該鍵之預設，不拋錯(原本: `opt.x ?? 預設`只擋null與undefined，其餘值原樣進入計算；不足: 步長0、負值或趨近0使滾動窗迴圈不前進而卡死並耗盡記憶體，窗長或步長為數字字串時以字串相加而改變窗之位置，NaN使滾動窗只算一窗，opt為null時以TypeError崩潰，繼承而來之鍵亦被讀取；現在: 逐鍵檢測，數字字串轉為數值，Infinity、NaN、'0x10'、超界與型別不符皆視為未給；使用方須配合: 以Infinity表「不限」者改傳實際所需之有限值，傳入之門檻須為一般物件之自有屬性)
+ * @param {Object} [opt={}] 輸入門檻物件(見sweep/common之assmDefaultOf)，須為一般物件(只讀自有屬性)，null、undefined為未給，預設以4hr K線之90天/30天窗為準；數字字串轉為數值；給了而非一般物件者throw `invalid opt: must be a readable object`，任一鍵給了而無效(Infinity、NaN、'0x10'、超界與型別不符等)者throw `invalid opt.<鍵>: must be …`(原本: 取該鍵之預設；使用方須配合: 以Infinity表「不限」者改傳實際所需之有限值)
  * @param {Integer} [opt.rollWindowBars=540] 輸入滾動窗根數，須為正整數
  * @param {Integer} [opt.rollStepBars=180] 輸入滾動窗步長根數，須為正整數
  * @param {Integer} [opt.minRollResolved=5] 輸入每窗至少已結筆數，須為非負整數
@@ -191,8 +191,8 @@ let binomTailGE = (n, k, p) => {
  */
 let calcOrdersStability = (base, orders, opt = {}) => {
 
-    //門檻逐鍵檢測(無效即取預設, 不拋錯; 滾動窗之窗長、步長須為正整數, 否則迴圈不前進而卡死)
-    let { rollWindowBars, rollStepBars, minRollResolved, minRollEdges, icirMin, posMin, nBlocks, minBlockResolved, blockPosMin, sparseMinN, sparsePMax, sparseMinBlocks } = readAssm(opt, ASSM_DEFAULT, 'w-trade-strategy calcOrdersStability')
+    //門檻逐鍵檢測(給了而無效即拋錯; 滾動窗之窗長、步長須為正整數, 否則迴圈不前進而卡死)
+    let { rollWindowBars, rollStepBars, minRollResolved, minRollEdges, icirMin, posMin, nBlocks, minBlockResolved, blockPosMin, sparseMinN, sparsePMax, sparseMinBlocks } = readAssm(opt)
 
     let ent = []
     for (let o of orders) {
