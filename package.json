@@ -1,19 +1,19 @@
 {
   "name": "w-trade-strategy",
-  "version": "1.0.90",
+  "version": "1.0.91",
   "description": "量化交易策略庫之建置管線,自抓數據至最佳化求策略",
   "main": "dist/w-trade-strategy.umd.js",
   "dependencies": {
-    "w-data-csv": "^1.0.105",
-    "w-data-tdprovide": "^1.0.89",
-    "w-data-trade": "^1.0.112",
-    "w-dwdata-binance": "^1.0.109",
-    "w-trade-backtest": "^1.1.90",
-    "w-trade-solve": "^2.0.96",
-    "wsemi": "^1.9.127"
+    "w-data-csv": "^1.0.106",
+    "w-data-tdprovide": "^1.0.90",
+    "w-data-trade": "^1.0.113",
+    "w-dwdata-binance": "^1.0.110",
+    "w-trade-backtest": "^1.1.91",
+    "w-trade-solve": "^2.0.98",
+    "wsemi": "^1.9.128"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.42"
+    "w-package-tools": "^1.1.43"
   },
   "scripts": {
     "test": "mocha --no-parallel \"test/*.test.mjs\" --timeout 180000",
