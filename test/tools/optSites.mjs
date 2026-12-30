@@ -45,7 +45,7 @@ let KEEP = [
 
     ['data/fetchBinance.mjs', ['proxy'], '給了即拋錯(TS-37)'],
 
-    ['params/buildParams.mjs', ['intervalSec', 'id', 'cointpe', 'keyKind', 'keysIn', 'methods', 'fields', 'timeStart', 'timeEnd', '!isfun(arr)'], CHK],
+    ['params/buildParams.mjs', ['intervalSec', 'id', 'cointpe', 'keyKind', 'keysIn', 'methods', 'fields', 'timeStart', 'timeEnd', 'isfun(arr)'], CHK],
 
     ['recompute/recomputeStrategies.mjs', ['settings.unit', 'settings.uIni', 'vStop === false'], CHK],
     ['recompute/recomputeStrategies.mjs', ['pathDeps', 'hooks', 'parfor', 'lock', 'isfun(hooks.beforeEnsureFdOut)'], TEST],
@@ -97,7 +97,7 @@ let REST = {
     'params/buildParams.mjs': [
         'if(iseobj(calcs)){',
         'optMethod:iseobj(optMethod)?{...optMethod}:null,',
-        'if(isnum(arr[i][k])){',
+        'if(isenum(v[k])){',
         'if(given===\'all\'){',
         'if(Number.isFinite(st.median)&&Number.isFinite(s)&&s>0){',
         'letnm=nmStat===\'medianIqr\'?nmMedianIqrOf(st):null',
@@ -108,7 +108,7 @@ let REST = {
         'if(only!==null&&!includes(only,def.id)){',
         'if(exclude!==null&&includes(exclude,def.id)){',
         'if(def.cointpe===\'index\'&&!cfg.useIndex){',
-        'letfields=def.cointpe===\'index\'?fieldsI:fieldsP',
+        'reason=def.cointpe===\'index\'?fieldsDropOf(arrI,fieldsI,def,methodsOwn):fieldsDropOf(arrP,fieldsP,def,methodsOwn)',
         'letmethods=map(def.methods,(m)=>({...m,deals:filter(m.deals,(d)=>d.legacy!==true||haskey(nmHad,nmKeyOf(def,m.method,d.keyIn,d.keyOut)))}))',
         'if(def.cointpe!==\'index\'){',
         'if(!iseobj(m.optMethod)){',
@@ -121,7 +121,8 @@ let REST = {
         'std=isnum(r.std)&&Number.isFinite(r.std)&&r.std>0?r.std:1',
         'if(!(isnum(r.std)&&Number.isFinite(r.std)&&r.std>0)){',
         'if(nmScope===\'period\'){',
-        'if(isfun(arr)){',
+        'if(isestr(msg)&&msg.startsWith(\'invalidfdSelfData:\')){',
+        'letks=Array.isArray(r.periods)?map(r.periods,(p)=>`${head}${p.period}`):filter(listJsonKeys(fdParam),(key)=>key.startsWith(head))//舊版w-data-trade之回傳列沒有periods,改以檔名前段認定',
     ],
     'params/keysCloseOnly.mjs': [
         'if(includes(METHODS_BY_KEYIN,method)){',
@@ -142,7 +143,7 @@ let REST = {
     ],
     'recompute/recomputeStrategies.mjs': [
         'if(name===\'w-trade-strategy\'){',
-        'return[...newSet([get(data,\'keyOhlc\',null),...(Array.isArray(conds)?conds.map((v)=>get(v,\'key\',null)):[])])].filter((key)=>isestr(key))',
+        'letnSharpeStale=es.filter((e)=>e.sharpeStale===true).length',
         'if(mode!==\'verify\'){',
         'letstopOnError=mode===\'write\'?true:vStop===true',
         'fdOut:mode===\'write\'?path.resolve(vOut):null,',
@@ -177,7 +178,7 @@ let REST = {
         'if(!isobj(get(data,\'settings\',null))||!isobj(get(data,\'summary\',null))||!istime(ts)||!istime(te)){',
         'letkeys=isarr(data.keys)?data.keys:map(data.conds,\'key\')',
         'if(mode===\'verify\'){',
-        'if(isEqual(numericSettingsOf(data.settings),settings1)&&!ext.fitnessStale){',
+        'if(isEqual(numericSettingsOf(data.settings),settings1)&&!ext.fitnessStale&&!sharpeStale){',
         'return{fn,status:\'already\',eqYr0,eqYr1:eqYr0,th,uTradeAllMax1:data.summary.uTradeAllMax,unitsMax1:unitsMaxOf(data.summary,data.settings),...nm,...(mode===\'write\'?{srcHash:sha256Of(buf)}:{})}',
         'if(mode===\'write\'){',
     ],
@@ -198,6 +199,9 @@ let REST = {
         'if(isobj(get(cfg,\'settings.unit\',null))){',
         'if(isobj(get(prep,\'provideData\',null))&&get(prep,\'fdsData.ohlc\',null)===cfg.fds.ohlc&&get(prep,\'fdsData.param\',null)===cfg.fds.param){',
         'returnisfun(f)?awaitf(ks):ks',
+    ],
+    'recompute/strategyKeys.mjs': [
+        'letkeys=Array.isArray(conds)?conds.map((v)=>get(v,\'key\',null)):[]',
     ],
     'solve/solveWorker.mjs': [
         'if(m.type===\'stop\'){',
@@ -268,9 +272,14 @@ let REST = {
     'util/fsx.mjs': [
         'if(get(opt,\'codes\',[\'ENOENT\',\'ENOTDIR\']).includes(codeOf(err))){',
         'returnchkFsResult({error:err||\'unknown\'},get(opt,\'msg\',MSG_READ_FOLDER))//恆拋錯(所擲之值為null等者亦同,不當成成功)',
+        'letisReady=get(opt,\'followLink\',true)?isFolderOrLink:fsIsFolder',
+        'if(!isReady(fd)){',
+        'if(r.error&&!isReady(fd)){//他行程同時建立而本次回錯者,資料夾已存在即達成目的',
         'letname=get(opt,\'name\',\'file\')',
         'c=JSON.stringify(obj,null,opt.format!==false?2:0)',
+        'if(!isFolderOrLink(fd)){',
         'if(isEmptyArrayJson(fp)){',
+        'if(!isFolderOrLink(fd)){',
     ],
     'util/parfor.mjs': [
         'letvTakeLimit=rd.read(\'takeLimit\')',

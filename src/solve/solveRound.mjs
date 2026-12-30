@@ -185,7 +185,7 @@ let prepareSolve = async (cfg, opt = {}) => {
     chkOhlcDone(cfg)
     chkParams(cfg)
 
-    ensureFolder(fdStrategies, so.fdStrategies !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
+    ensureFolder(fdStrategies, so.fdStrategies !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies', { followLink: false }) //同createSolver
 
     //keysNoData, 訓練期(各方向終點取最早者)內無數據之因子: 長期別之指標(根數多者, 如根數180之adx; 根數為本, 其時間跨度隨每根時長而變)之序列起點可能晚於訓練期終點,
     //  w-data-tdprovide對區間內無資料之key會throw, 隨機挑到即整輪失敗, 故於準備期算出並由下列過濾函數剔除(estimPicks自列全部key, 須經過濾函數才生效)
@@ -604,7 +604,7 @@ let pickOneOf = (random, arr) => {
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
  * @param {Object} opt 輸入求解設定物件(見solve)；另收opt.random(產生[0,1)之函數，同w-optimization之opt.random；createSolver給opt.seed時以roundRandomOf(種子, 輪序)傳入)：給予時本輪之方向(未給opt.mode時；random() < 0.5為'long')、組成(prep.comps之第floor(random() * 個數)個；只有一個候選時不取值)依序只經它，並以opt.random交給w-trade-solve之estimFinder(其挑key與最佳化之隨機取值只經它)，故同一random序列之本輪結果可重現；給了而非函數即throw 'invalid opt.random: must be a function'，與opt.oml.random(含鍵即算)同時給即throw 'invalid opt.oml.random: must not be given with opt.random'(皆先於任何取值)；undefined與null為未給(同既有: Math.random、lodash sample)
  * @param {Object} prep 輸入prepareSolve之回傳，其provideData(序列提供者)於fdsData與cfg.fds之ohlc、param皆相同時以opt.provideData交給w-trade-solve之estimFinder(各輪共用，不再每輪建立提供者與讀序列檔)，此時各類因子key之過濾函數只收到prep準備時已列舉者(中途新增之因子檔不挑用)；未含provideData或資料夾之字串不全同者不傳(同既有，由w-trade-solve以cfg.fds自建)
- * @param {Object} [hooks={}] 輸入事件回呼{onCandidate(ev)}，onCandidate於每個達門檻且將存檔之候選策略觸發(存檔前官方重跑之後)
+ * @param {Object} [hooks={}] 輸入事件回呼{onCandidate(ev)}，onCandidate於每個通過評估核心門檻且經重跑之候選策略觸發(存檔之前)
  * @returns {Promise} 回傳Promise，resolve為{mode,comps,timeStart,timeEnd,candidates,elapsedMs}；cfg.settings含unit(基礎單位)時以cfg.settings.uIni與unit求解(策略之settings記錄之；單一策略之最大持倉名義不設門檻)；cfg.timeBasis有給時另以intervalSec與timeBasis求解(策略之settings於末記錄之)；opt之thsTp、thsSl、thsCond、levelNumTradeBounds給了(非null與undefined)即原樣轉傳w-trade-solve(有效性由其檢測，錯誤原樣上拋)；序列提供者之共用須w-trade-solve支援opt.provideData(>=2.0.77)
  * @example
  * need test in nodejs.

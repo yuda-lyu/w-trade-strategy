@@ -18,6 +18,8 @@ import { toNumericUnit } from '../cfg.mjs'
 import errTextOf from '../util/errText.mjs'
 import { makeOtt } from '../util/ott.mjs'
 import sha256Of from '../util/sha256.mjs'
+import { parseJsonBuf } from '../util/fsx.mjs'
+import strategyKeysOf from './strategyKeys.mjs'
 
 
 /**
@@ -110,6 +112,12 @@ let numericSettingsOf = (settings) => {
     return s
 }
 
+//MAX_FGS, 每個worker同時保留之取序列函數之組數上限(每組為一個求解時間窗與一組序列鍵; 其內各序列為該時間窗之副本)
+let MAX_FGS = 2
+
+//isSharpeStale, 忠實重放之差異是否只有夏普值, 且檔內為10或-10而重放為0: 各筆日盈虧比例皆同之策略, w-trade-backtest 1.1.92以前因捨入誤差而得極大值並截為10或-10, 其後版本一律為0
+let isSharpeStale = (diff, summary0, summary1) => diff.length === 1 && diff[0] === 'rSharpe' && [10, -10].includes(summary0.rSharpe) && summary1.rSharpe === 0
+
 //unitsMaxOf, 全期最大同時持倉之單位數(同時持倉筆數numTradeAllMax × 每單之單位數), 摘要無numTradeAllMax時為null
 let unitsMaxOf = (summary, settings) => {
     let n = get(summary, 'numTradeAllMax', null)
@@ -118,10 +126,11 @@ let unitsMaxOf = (summary, settings) => {
 
 
 /**
- * 建立策略庫重算之worker核心(每worker一次; 依求解時間窗快取取序列函數)
+ * 建立策略庫重算之worker核心(每worker一次)
  *
- * 逐隻: ①讀策略檔(須有settings與solve之timeStart/timeEnd, 否則unsupported); ②忠實重放: 以檔內settings於求解時間窗重跑官方runStrategy, 摘要須與檔內逐欄相同(timeTest除外), 不同即mismatch; 有fitness欄而不等於現行calcFitness(settings,summary)者(舊版適應函數所算)另記fitnessStale(不擋重算);
- * ③verify模式至此為ok; dry/write模式: 檔內settings已等於目標(uIni與unit; 檔內settings.uIni與settings.unit之數字字串與同值之數字視為相同, 以轉為數值後比較, 回測套件1.1.43起對兩者皆收數字字串並轉型, 故數字字串之檔可忠實重放; settings.uIni為無效值〔非數字字串、非正數或非數值型別〕之檔於忠實重放時被回測套件拒絕, 例外即記error〔訊息不含輸入值〕、不中斷整批)且fitness為現行算法者為already〔逐位複製, 含原字串寫法; write模式另附所讀位元組之雜湊srcHash, 供主程序寫出前核對為通過重放之同一份〕, 否則以目標settings(檔內settings之uIni換為目標、unit設為目標)重跑, 交易筆數、已平倉筆數、勝率須與檔內相同且檔名不變(否則r8); 通過者為ok並附新內容(settings、summary、fitness換新, 其餘欄與鍵序不變); 單一策略之最大持倉名義不設門檻, 只回傳其值(uTradeAllMax1)與同時持倉之單位數(unitsMax1 = numTradeAllMax × units, 摘要無numTradeAllMax時為null)供統計
+ * 只載入該策略所用之序列(K線與各條件之因子, 見strategyKeysOf)於其求解時間窗之段; 取序列函數依「時間窗與序列鍵」快取, 每worker至多保留2組, 逾者先移除最早者, 故記憶體不隨時間窗之數目增加(讀過之序列檔由w-data-tdprovide各留一份供其後之時間窗取段, 其上限為各策略用到之序列數)
+ * 逐隻: ①讀策略檔(須有settings與solve之timeStart/timeEnd, 否則unsupported); ②忠實重放: 以檔內settings於求解時間窗重跑官方runStrategy, 摘要須與檔內逐欄相同(timeTest除外), 不同即mismatch; 只有rSharpe一欄不同, 且檔內為10或-10而重放為0者(各筆損益皆同之策略, 先前版本之w-trade-backtest所算)不列為不符, 另記sharpeStale(不擋重算, 重算時以現行值寫回); 有fitness欄而不等於現行calcFitness(settings,summary)者(舊版適應函數所算)另記fitnessStale(不擋重算);
+ * ③verify模式至此為ok; dry/write模式: 檔內settings已等於目標(uIni與unit; 檔內settings.uIni與settings.unit之數字字串與同值之數字視為相同, 以轉為數值後比較, 回測套件1.1.43起對兩者皆收數字字串並轉型, 故數字字串之檔可忠實重放; settings.uIni為無效值〔非數字字串、非正數或非數值型別〕之檔於忠實重放時被回測套件拒絕, 例外即記error〔訊息不含輸入值〕、不中斷整批)且fitness與rSharpe為現行算法者為already〔逐位複製, 含原字串寫法; write模式另附所讀位元組之雜湊srcHash, 供主程序寫出前核對為通過重放之同一份〕, 否則以目標settings(檔內settings之uIni換為目標、unit設為目標)重跑, 交易筆數、已平倉筆數、勝率須與檔內相同且檔名不變(否則r8); 通過者為ok並附新內容(settings、summary、fitness換新, 其餘欄與鍵序不變); 單一策略之最大持倉名義不設門檻, 只回傳其值(uTradeAllMax1)與同時持倉之單位數(unitsMax1 = numTradeAllMax × units, 摘要無numTradeAllMax時為null)供統計
  * 檔名與檔內交易次數級距不一致之舊檔另記nameMismatch(只列、不擋; 輸出沿用原檔名); 例外一律以status 'error'回傳(不中斷worker)
  *
  * @function
@@ -142,13 +151,16 @@ let createCore = (init, deps = {}) => {
     let mode = init.mode
     let target = init.target
 
-    //fgsOf, 依求解時間窗快取取序列函數(與estimKeys之取法相同)
+    //fgsOf, 依求解時間窗與序列鍵快取取序列函數(只含所列之鍵; 因子夾內沒有之鍵略過, 於重放取用時才報錯)
     let fgsCache = new Map()
-    let fgsOf = (ts, te) => {
-        let k = `${ts}|${te}`
+    let fgsOf = (ts, te, keys) => {
+        let k = JSON.stringify([ts, te, [...keys].sort()])
         let p = fgsCache.get(k)
         if (!p) {
-            p = provideData.buildGetTimeSeriesByTimeRange(ts, te)
+            if (fgsCache.size >= MAX_FGS) {
+                fgsCache.delete(fgsCache.keys().next().value) //Map依加入先後列舉, 首個即最早者
+            }
+            p = provideData.buildGetTimeSeriesByTimeRange(ts, te, { keys, skipMissing: true })
             fgsCache.set(k, p)
         }
         return p
@@ -160,13 +172,13 @@ let createCore = (init, deps = {}) => {
 
             //data
             let buf = fs.readFileSync(path.resolve(init.fdIn, fn))
-            let data = JSON.parse(buf.toString('utf8'))
+            let data = parseJsonBuf(buf)
             let ts = get(data, 'solve.timeStart', '')
             let te = get(data, 'solve.timeEnd', '')
             if (!isobj(get(data, 'settings', null)) || !isobj(get(data, 'summary', null)) || !istime(ts) || !istime(te)) {
                 return { fn, status: 'unsupported', detail: '缺settings、summary或solve.timeStart/timeEnd(非求解所落地之策略檔)' }
             }
-            let fgs = await fgsOf(ts, te)
+            let fgs = await fgsOf(ts, te, strategyKeysOf(data))
             let eqYr0 = p2r(get(data, 'summary.rEquivalentCumuProfitOrLossFinalNormYear', ''))
             let th = get(data, 'solve.thREquivalentCumuProfitOrLossFinalNormYear', null)
 
@@ -177,29 +189,30 @@ let createCore = (init, deps = {}) => {
             //忠實重放: 以檔內settings重跑, 摘要須與檔內逐欄相同
             let r0 = await run(ott, data, fgs)
             let diff0 = diffSummary(data.summary, r0.summary)
-            if (diff0.length > 0) {
+            let sharpeStale = isSharpeStale(diff0, data.summary, r0.summary)
+            if (diff0.length > 0 && !sharpeStale) {
                 return { fn, status: 'mismatch', diffFields: diff0, detail: diff0.slice(0, 5).map((k) => `${k}: ${JSON.stringify(data.summary[k])} → ${JSON.stringify(r0.summary[k])}`).join('; '), eqYr0, th, ...nm }
             }
 
             //fitnessStale, 檔內fitness與現行calcFitness(檔內settings,檔內summary)不同(舊版適應函數所算): 不擋重算(重算時以現行calcFitness重寫), 只記錄
-            let ext = {}
+            let ext = sharpeStale ? { sharpeStale } : {}
             if (Object.prototype.hasOwnProperty.call(data, 'fitness')) {
                 let f0 = calcFitness(data.settings, data.summary)
                 if (data.fitness !== f0) {
-                    ext = { fitnessStale: true, fitness0: data.fitness, fitnessNow: f0 }
+                    ext = { ...ext, fitnessStale: true, fitness0: data.fitness, fitnessNow: f0 }
                 }
             }
             if (mode === 'verify') {
                 return { fn, status: 'ok', eqYr0, th, ...ext, ...nm }
             }
 
-            //already, 檔內settings已為目標口徑(且fitness為現行算法): uIni與unit之數字字串與同值之數字視為相同(以轉為數值後比較, unit之同一口徑即buildBaseUnitNotional之key相同, 記錄欄asOf、source與其他欄亦須相同)
+            //already, 檔內settings已為目標口徑(且fitness與rSharpe為現行算法): uIni與unit之數字字串與同值之數字視為相同(以轉為數值後比較, unit之同一口徑即buildBaseUnitNotional之key相同, 記錄欄asOf、source與其他欄亦須相同)
             let settings1 = { ...data.settings, uIni: target.uIni, unit: target.unit }
             if (target.timeBasis !== undefined && target.timeBasis !== null) {
                 settings1.intervalSec = target.intervalSec //時間口徑(目標口徑有之時; 見recomputeStrategies之cfg.timeBasis): 接於末, 檔內已有者原位覆寫
                 settings1.timeBasis = target.timeBasis
             }
-            if (isEqual(numericSettingsOf(data.settings), settings1) && !ext.fitnessStale) {
+            if (isEqual(numericSettingsOf(data.settings), settings1) && !ext.fitnessStale && !sharpeStale) {
                 return { fn, status: 'already', eqYr0, eqYr1: eqYr0, th, uTradeAllMax1: data.summary.uTradeAllMax, unitsMax1: unitsMaxOf(data.summary, data.settings), ...nm, ...(mode === 'write' ? { srcHash: sha256Of(buf) } : {}) }
             }
 

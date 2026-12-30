@@ -13,7 +13,7 @@ import { mulberry32, quickDetOf } from './tools/solveDet.mjs'
 import { maskTimes, runSeeded } from './tools/solveSeed.mjs'
 
 
-//規格來源: sgud/rule/rulebook.md TS-41; src/solve/solve.mjs之createSolver(opt.seed、種子之可重現範圍); src/solve/solveRound.mjs之chkSeed、roundRandomOf、runRound(opt.random)
+//規格來源: sgud/rule/rulebook_solve.md TS-41; src/solve/solve.mjs之createSolver(opt.seed、種子之可重現範圍); src/solve/solveRound.mjs之chkSeed、roundRandomOf、runRound(opt.random)
 //  SS1 opt.seed之檢測: 字串(含空字串)或有限數字有效, undefined與null為未給; 其他throw固定訊息, 先於任何建夾
 //  SS2 opt.seed與opt.oml.random(含鍵即算)同時給即throw, 先於任何建夾; 未給種子者oml.random照舊可用
 //  SS3 roundRandomOf(seed, round) = pseudoRandom(JSON.stringify([seed, round]), true); 7與'7'不同, -0與0相同

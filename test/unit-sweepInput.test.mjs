@@ -31,7 +31,7 @@ let k = 0
 
 let msgCover = (name) => `invalid ${name}: must contain every K-line of the training window (cfg.train); run buildCache again`
 let msgStale = (name) => `invalid ${name}: must be built from the current K-line file; run buildCache again`
-let msgSource = (n) => `invalid cfg.fds.param: must hold factors computed from the current K-line files (${n} definitions are not); run buildParams again`
+let msgSource = (n) => `invalid cfg.fds.param: must hold factors computed from the current K-line files (${n} definitions are not); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`
 let MSG_WINDOW = 'invalid cfg.fds.ohlc: must hold K-lines within the training window (cfg.train)'
 let MSG_OHLC = 'invalid cfg.fds.ohlc: must hold the K-line file written by buildOhlc'
 let MSG_FACTOR = 'invalid cfg.fds.param: must hold factor values within the training window (cfg.train)'

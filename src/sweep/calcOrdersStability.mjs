@@ -194,7 +194,11 @@ let calcOrdersStability = (base, orders, opt = {}) => {
     //門檻逐鍵檢測(給了而無效即拋錯; 滾動窗之窗長、步長須為正整數, 否則迴圈不前進而卡死)
     let { rollWindowBars, rollStepBars, minRollResolved, minRollEdges, icirMin, posMin, nBlocks, minBlockResolved, blockPosMin, sparseMinN, sparsePMax, sparseMinBlocks } = readAssm(opt)
 
-    let ent = []
+    //ec, ew: 已結訂單之筆數與勝數依進場棒之前綴和(同base.pr、base.pw之形式), 各窗與各區塊由兩端相減取得而不逐筆掃描
+    let nFin = 0
+    let nWin = 0
+    let ec = new Int32Array(base.n + 1)
+    let ew = new Int32Array(base.n + 1)
     for (let o of orders) {
         if (!o.timeEnd) {
             continue
@@ -203,19 +207,20 @@ let calcOrdersStability = (base, orders, opt = {}) => {
         if (i === undefined) {
             continue
         }
-        ent.push({ i, w: o.uProfitOrLoss > 0 ? 1 : 0 })
+        let w = o.uProfitOrLoss > 0 ? 1 : 0
+        nFin++
+        nWin += w
+        ec[i + 1]++
+        ew[i + 1] += w
+    }
+    for (let i = 0; i < base.n; i++) {
+        ec[i + 1] += ec[i]
+        ew[i + 1] += ew[i]
     }
 
     let edgeOver = (i0, i1, minN) => {
-        let fc = 0
-        let fw = 0
-        for (let e of ent) {
-            if (e.i < i0 || e.i >= i1) {
-                continue
-            }
-            fc++
-            fw += e.w
-        }
+        let fc = ec[i1] - ec[i0]
+        let fw = ew[i1] - ew[i0]
         let bc = base.pr[i1] - base.pr[i0]
         let bw = base.pw[i1] - base.pw[i0]
         if (fc < minN || bc === 0) {
@@ -255,7 +260,6 @@ let calcOrdersStability = (base, orders, opt = {}) => {
     let blockFullCoverage = valid.length === nBlocks
     let blockPosRatio = valid.length ? valid.filter((e) => e > 0).length / valid.length : null
 
-    let nFin = ent.length
     let track = null
     let ok = false
     let sparseP = null
@@ -268,19 +272,15 @@ let calcOrdersStability = (base, orders, opt = {}) => {
     }
     else if (nFin >= sparseMinN) {
         track = 'sparse'
-        let fw = 0
-        for (let e of ent) {
-            fw += e.w
-        }
         let bc = base.pr[base.n]
         let bw = base.pw[base.n]
         let pBase = bc > 0 ? bw / bc : null
-        sparseP = pBase !== null ? binomTailGE(nFin, fw, pBase) : null
+        sparseP = pBase !== null ? binomTailGE(nFin, nWin, pBase) : null
         let blocksHit = 0
         for (let b = 0; b < nBlocks; b++) {
             let i0 = Math.floor(b * base.n / nBlocks)
             let i1 = Math.floor((b + 1) * base.n / nBlocks)
-            if (ent.some((e) => e.i >= i0 && e.i < i1)) {
+            if (ec[i1] > ec[i0]) {
                 blocksHit++
             }
         }

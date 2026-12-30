@@ -146,7 +146,7 @@ let makeRunTar = (cfg, stage, { fdTar, nameTar, cleanFdOut }) => {
                     cleanFolder(fdTar, nameTar)
                 }
                 else {
-                    ensureFolder(fdTar, nameTar)
+                    ensureFolder(fdTar, nameTar, { followLink: false }) //同清空時之規則(本身為連結者拒收)
                 }
                 commitBasis(cfg, marker)
             }

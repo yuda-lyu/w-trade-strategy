@@ -8,13 +8,14 @@ import buildCache, { fpCacheOf } from '../src/cache/buildCache.mjs'
 import sweepSingle from '../src/sweep/sweepSingle.mjs'
 import sweepPairs from '../src/sweep/sweepPairs.mjs'
 import { sweepCfgOf } from '../src/sweep/common.mjs'
+import dedupStrategies from '../src/sweep/dedupStrategies.mjs'
 import buildP2Data from '../src/sweep/sweepPairs_data.mjs'
 import readF1Factors from '../src/sweep/readF1Factors.mjs'
 import recomputeStrategies from '../src/recompute/recomputeStrategies.mjs'
 import { makeOtt } from '../src/util/ott.mjs'
 import { MSG_READ_FOLDER } from '../src/util/fsx.mjs'
 import sha256Of from '../src/util/sha256.mjs'
-import { MSG_CACHE_CHANGED, isMode, isTp, loadCheckedCache } from '../src/cache/readCache.mjs'
+import { MSG_CACHE_CHANGED, isMode, isTp, loadCheckedCache, readCache } from '../src/cache/readCache.mjs'
 import loadKLinesTpSl from 'w-trade-backtest/src/loadKLinesTpSl.mjs'
 import dataProvide from 'w-data-tdprovide/src/WDataTdprovide.mjs'
 import runStrategy from 'w-trade-backtest/src/runStrategy.mjs'
@@ -152,6 +153,148 @@ describe('cache 與 sweep', function() {
         //eqYrMin極高 → 無輸出
         let r3 = await sweepPairs(c, { numTradeFinMin: 3, eqYrMin: 1e9, limit: 6, takeLimit: 2 })
         assert.strictEqual(r3.nOut, 0)
+    })
+
+})
+
+
+describe('雙因子去重與沒有已平倉者(TS-70)', function() {
+
+    //mk, 策略物件: 等效年化eqYr(%)、方向、兩條件之鍵、進場位元遮罩, 另可覆寫
+    let mk = (eqYr, keys, mask, ov = {}) => ({
+        mode: 'long',
+        conds: keys.map((key) => ({ key, sym: '>', th: 0, opr: 'and' })),
+        settings: { rTakeProfit: 0.05, rStopLoss: 0.05 },
+        summary: { rEquivalentCumuProfitOrLossFinalNormYear: `${eqYr}%` },
+        _entMask: Uint8Array.from(mask),
+        ...ov,
+    })
+    //permsOf, 全部排列
+    let permsOf = (xs) => (xs.length < 2 ? [xs] : xs.flatMap((x, i) => permsOf([...xs.slice(0, i), ...xs.slice(i + 1)]).map((v) => [x, ...v])))
+
+    it('等效年化相同者依固定次序(方向、條件之鍵、符號、門檻、止盈、止損)取先者: 任何輸入次序之留存者與其次序、剔除數皆相同', function() {
+        let c2 = (sym, th) => ['a', 'b'].map((key) => ({ key, sym, th, opr: 'and' }))
+        let sets = {
+            條件之鍵: [mk(8, ['a', 'b'], [0b1111]), mk(8, ['a', 'c'], [0b1110]), mk(8, ['a', 'd'], [0b1111])],
+            符號: [mk(8, [], [0b1111], { conds: c2('<', 1) }), mk(8, [], [0b1111], { conds: c2('>', 1) })],
+            門檻: [mk(8, [], [0b1111], { conds: c2('>', 0.5) }), mk(8, [], [0b1110], { conds: c2('>', 1) }), mk(8, [], [0b1111], { conds: c2('>', '1') })],
+            止盈止損: [[0.03, 0.05], [0.05, 0.03], [0.05, 0.05]].map(([rTakeProfit, rStopLoss]) => mk(8, ['a', 'b'], [0b1111], { settings: { rTakeProfit, rStopLoss } })),
+            方向與連鎖: [mk(8, ['a', 'b'], [0b11110000]), mk(8, ['a', 'c'], [0b01111000]), mk(8, ['a', 'd'], [0b00111100]), mk(8, ['a', 'b'], [0b11110000], { mode: 'short' })],
+            無等效年化: [mk('x', ['a', 'b'], [0b1111]), mk('x', ['a', 'c'], [0b1111])],
+        }
+        for (let [label, items] of Object.entries(sets)) {
+            let rs = permsOf(items).map((v) => dedupStrategies(v, 0.4))
+            for (let r of rs) {
+                assert.deepStrictEqual(r.kept.map((s) => items.indexOf(s)), rs[0].kept.map((s) => items.indexOf(s)), label)
+                assert.strictEqual(r.nDrop, items.length - r.kept.length)
+            }
+            assert.ok(rs[0].nDrop > 0, `前提: ${label}有剔除者`)
+        }
+        assert.deepStrictEqual(dedupStrategies([sets.條件之鍵[2], sets.條件之鍵[1], sets.條件之鍵[0]], 0.4).kept, [sets.條件之鍵[0]]) //鍵之字碼次序最前者
+    })
+
+    it('等效年化相同者之次序: 方向 → 全部條件之鍵 → 全部符號 → 全部門檻 → 止盈 → 止損, 前者不同即不看後者; 皆同而仍有內容不同者亦與輸入次序無關', function() {
+        let st = (rTakeProfit, rStopLoss, ext = {}) => ({ ...ext, rTakeProfit, rStopLoss })
+        let c = (...vs) => vs.map(([key, sym, th]) => ({ key, sym, th }))
+        let of = (mode, conds, settings) => mk(8, [], [0b1111], { mode, conds, settings })
+        //各列: 欄位, 應留存者, 應剔除者
+        let rows = [
+            ['鍵先於符號', of('long', c(['a', '>', 1], ['b', '>', 1]), st(1, 1)), of('long', c(['a', '<', 0], ['c', '<', 0]), st(0, 0))],
+            ['符號先於門檻', of('long', c(['a', '>', 1], ['b', '<', 1]), st(1, 1)), of('long', c(['a', '>', 0], ['b', '>', 0]), st(0, 0))],
+            ['門檻先於止盈', of('long', c(['a', '>', 0], ['b', '>', 1]), st(1, 1)), of('long', c(['a', '>', 0], ['b', '>', 2]), st(0, 0))],
+            ['止盈先於止損', of('long', c(['a', '>', 0]), { rStopLoss: 5, rTakeProfit: 3 }), of('long', c(['a', '>', 0]), { rStopLoss: 3, rTakeProfit: 5 })],
+            ['止損先於其他設定', of('long', c(['a', '>', 0]), st(3, 3, { ext: 2 })), of('long', c(['a', '>', 0]), st(3, 5, { ext: 1 }))],
+            ['門檻為數字與同值之數字字串', of('long', c(['a', '>', '1']), st(1, 1)), of('long', c(['a', '>', 1]), st(1, 1))],
+        ]
+        for (let [label, win, lose] of rows) {
+            for (let items of [[win, lose], [lose, win]]) {
+                let r = dedupStrategies(items, 0.4)
+                assert.strictEqual(r.nDrop, 1, label)
+                assert.ok(r.kept.length === 1 && r.kept[0] === win, label)
+            }
+        }
+        //方向不同者互不比較, 只影響留存者之先後
+        let [lg, sh] = [of('long', c(['b', '>', 1]), st(1, 1)), of('short', c(['a', '<', 0]), st(0, 0))]
+        for (let items of [[lg, sh], [sh, lg]]) {
+            assert.deepStrictEqual(dedupStrategies(items, 0.4).kept.map((s) => s.mode), ['long', 'short'])
+        }
+    })
+
+    it('等效年化不同者: 仍依高低取捨, 不受上列次序影響; 傳入之陣列不變', function() {
+        let items = [mk(5, ['a', 'b'], [0b1111]), mk(9, ['a', 'z'], [0b1111]), mk(7, ['a', 'c'], [0b1110]), mk(6, ['q', 'r'], [0b1111])]
+        for (let v of permsOf(items)) {
+            let v0 = [...v]
+            let r = dedupStrategies(v, 0.5)
+            assert.deepStrictEqual([r.kept, r.nDrop], [[items[1], items[3]], 2])
+            assert.deepStrictEqual(v, v0)
+        }
+    })
+
+    it('沒有任何已平倉者不納入比較: numTradeFinMin為-1時, 兩種普測之產出皆至少有1筆已平倉, 且與為0時相同', async function() {
+        this.timeout(120000)
+        let fd = path.resolve(fdTmp, 'nofin')
+        let cx = normalizeCfg(cfgOf(fd, 400, { root: path.resolve(fd, 'root') }).cfg)
+        await buildOhlc(cx)
+        let ts = JSON.parse(fs.readFileSync(path.resolve(cx.fds.ohlc, `${cx.keyOhlc}.json`), 'utf8')).map((v) => v.time)
+        let last = ts.length - 1
+        let sig = (on) => ts.map((time, i) => ({ time, param: i === last || on(i) ? 9 : -9 }))
+        await buildParams(cx, { only: [], series: { tail: sig(() => false), s0: sig((i) => i % 7 === 0), s3: sig((i) => i % 7 === 3) } })
+        await buildCache(cx)
+        //namesOf, 輸出夾各檔之檔名與內容(去除執行時刻), 並斷言各檔皆有已平倉者
+        let namesOf = (fdOut) => readStrategies(fdOut, { readContent: true }).map((s) => {
+            assert.ok(s.data.summary.numTradeFin >= 1, `${s.data.mode} ${s.data.conds.map((v) => v.key)}: numTradeFin ${s.data.summary.numTradeFin}`)
+            return JSON.stringify({ ...s.data, summary: { ...s.data.summary, timeTest: null } })
+        }).sort()
+        let o1 = { takeLimit: 1, thsLong: [0], thsShort: [0] }
+        let one = {}
+        for (let numTradeFinMin of [-1, 0]) {
+            await sweepSingle(cx, { ...o1, numTradeFinMin })
+            one[numTradeFinMin] = namesOf(cx.fds.strategiesP1)
+        }
+        assert.ok(one[0].length > 0)
+        assert.deepStrictEqual(one[-1], one[0])
+        //雙因子: 兩因子同時成立者只有最末根(其單必未平倉)
+        let tpl = readStrategies(cx.fds.strategiesP1, { readContent: true })[0].data
+        let fdF1 = path.resolve(fd, 'f1')
+        fs.mkdirSync(fdF1)
+        for (let mode of ['long', 'short']) {
+            for (let key of ['s0', 's3']) {
+                fs.writeFileSync(path.resolve(fdF1, `${mode}_${key}.json`), JSON.stringify({ ...tpl, mode, conds: [{ ...tpl.conds[0], key, sym: '>', th: 0 }] }), 'utf8')
+            }
+        }
+        let two = {}
+        for (let numTradeFinMin of [-1, 0]) {
+            await sweepPairs(cx, { fdF1, takeLimit: 1, numTradeFinMin, eqYrMin: -1e9 })
+            two[numTradeFinMin] = namesOf(cx.fds.strategiesP2)
+        }
+        assert.strictEqual(two[0].length, 2)
+        assert.deepStrictEqual(two[-1], two[0])
+    })
+
+    it('恰有1筆已平倉者: numTradeFinMin為-1與0時兩種普測皆納入, 為1時皆不納入(須多於該值)', async function() {
+        this.timeout(120000)
+        let fd = path.resolve(fdTmp, 'onefin')
+        let cx = normalizeCfg(cfgOf(fd, 400, { root: path.resolve(fd, 'root') }).cfg)
+        await buildOhlc(cx)
+        let u = JSON.parse(fs.readFileSync(path.resolve(cx.fds.ohlc, `${cx.keyOhlc}.json`), 'utf8')).map((v, i) => ({ time: v.time, param: i === 100 ? 9 : null })) //只有1根有值, 故只進場1次
+        await buildParams(cx, { only: [], series: { u1: u, u2: u } })
+        await buildCache(cx)
+        let show = (fdOut) => readStrategies(fdOut, { readContent: true }).map((s) => `${s.data.mode} ${s.data.conds.map((v) => v.key).sort()} ${s.data.summary.numTradeFin}`).sort()
+        for (let numTradeFinMin of [-1, 0]) {
+            await sweepSingle(cx, { takeLimit: 1, thsLong: [0], thsShort: [0], numTradeFinMin })
+            assert.deepStrictEqual(show(cx.fds.strategiesP1), ['long u1 1', 'long u2 1', 'short u1 1', 'short u2 1'])
+            await sweepPairs(cx, { takeLimit: 1, numTradeFinMin, eqYrMin: -1e9 })
+            assert.deepStrictEqual(show(cx.fds.strategiesP2), ['long u1,u2 1', 'short u1,u2 1'])
+        }
+        await sweepPairs(cx, { takeLimit: 1, numTradeFinMin: 1, eqYrMin: -1e9 })
+        assert.deepStrictEqual(show(cx.fds.strategiesP2), [])
+        await sweepSingle(cx, { takeLimit: 1, thsLong: [0], thsShort: [0], numTradeFinMin: 1 })
+        assert.deepStrictEqual(show(cx.fds.strategiesP1), [])
+    })
+
+    //fdTmp已於首個describe結束時刪除, 本組又於其下建夾, 故連同該夾一併刪除
+    after(function() {
+        fs.rmSync(fdTmp, { recursive: true, force: true })
     })
 
 })
@@ -530,6 +673,28 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
         }
     })
 
+    it('readCache: 於狀態檢查之後才被移除者同不存在, 回傳null而不當成內容不合', function() {
+        let fp = path.resolve(fd, 'gone.json')
+        assert.strictEqual(readCache(fp, 'cfg.fds.cache'), null) //本即不存在
+        fs.writeFileSync(fp, '{}', 'utf8')
+        let readFile = fs.readFileSync
+        let n = 0
+        try {
+            fs.readFileSync = (p, ...x) => {
+                if (typeof p === 'string' && path.resolve(p) === fp) {
+                    n++
+                    fs.unlinkSync(fp)
+                }
+                return readFile.call(fs, p, ...x)
+            }
+            assert.strictEqual(readCache(fp, 'cfg.fds.cache'), null)
+        }
+        finally {
+            fs.readFileSync = readFile
+        }
+        assert.strictEqual(n, 1) //前提: 確於讀取時才被移除
+    })
+
     it('loadCheckedCache: 核對雜湊之後、載入之前被更換者亦拒絕; 讀不到者帶錯誤碼; 相符者回傳同載入函數之結果', async function() {
         let cx = await cloneOf({ tps: [5, 7] })
         let sc = sweepCfgOf(cx)
@@ -638,7 +803,7 @@ describe('普測之止盈止損候選限於先觸快取(TS-49)與工作全部失
                 let { err, nFail } = await run(() => sweep(cx, opt))
                 assert.ok(err instanceof Error, name)
                 assert.strictEqual(err.message, `can not run ${name}: every job failed`)
-                assert.ok(typeof err.cause === 'string' && err.cause.includes('invalid price'), String(err.cause))
+                assert.match(err.cause, /^invalid orders\[\d+\]\.priceStart: must be a positive number$/)
                 assert.ok(!err.cause.includes('\n') && !/^Error/.test(err.cause), '原因只含訊息, 不含呼叫堆疊(TS-60)')
                 assert.ok(nFail > 0 && !err.message.includes(fd))
                 assert.deepStrictEqual(snap(cx.root), s0, name)

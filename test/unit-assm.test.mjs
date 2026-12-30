@@ -155,6 +155,76 @@ describe('穩定度gate之opt讀取(TS-43)', function() {
         }), r1)
     })
 
+    //naive, 依JSDoc之定義逐窗逐筆計數之參考實作(不用前綴和)
+    let naive = (times, recs, orders, o) => {
+        let n = times.length
+        let edgeOf = (i0, i1, minN) => {
+            let on = orders.filter((v) => v.timeEnd && times.indexOf(v.timeStart) >= i0 && times.indexOf(v.timeStart) < i1)
+            let bars = times.slice(i0, i1).map((t) => recs.get(t)).filter((v) => v && v.win >= 0 && v.timeEnd)
+            if (on.length < minN || bars.length === 0) {
+                return null
+            }
+            return (on.filter((v) => v.uProfitOrLoss > 0).length / on.length - bars.filter((v) => v.win === 1).length / bars.length) * 100
+        }
+        let roll = []
+        for (let w0 = 0; w0 + o.rollWindowBars <= n; w0 += o.rollStepBars) {
+            roll.push(edgeOf(w0, w0 + o.rollWindowBars, o.minRollResolved))
+        }
+        roll = roll.filter((v) => v !== null)
+        let cuts = Array.from({ length: o.nBlocks + 1 }, (v, b) => Math.floor(b * n / o.nBlocks))
+        let blocks = cuts.slice(1).map((v, b) => edgeOf(cuts[b], v, o.minBlockResolved)).filter((v) => v !== null)
+        let fin = orders.filter((v) => v.timeEnd && times.includes(v.timeStart))
+        let hit = cuts.slice(1).filter((v, b) => fin.some((x) => times.indexOf(x.timeStart) >= cuts[b] && times.indexOf(x.timeStart) < v)).length
+        return {
+            edge: edgeOf(0, n, 1),
+            nRoll: roll.length,
+            nFin: fin.length,
+            edgePosRatio: roll.length >= o.minRollEdges ? roll.filter((v) => v > 0).length / roll.length : null,
+            blockPosRatio: blocks.length ? blocks.filter((v) => v > 0).length / blocks.length : null,
+            blockFullCoverage: blocks.length === o.nBlocks,
+            hit,
+        }
+    }
+
+    it('T16 滾動窗與區塊之統計: 隨機訂單(含沒有訂單、全勝、全敗、窗數為0、同一根進場多筆、進場不在評估區段、未平倉)與逐筆計數之參考實作逐位相同', function() {
+        let rnd = lcg(777)
+        let seen = { icir: 0, sparse: 0, none: 0, noRoll: 0, dup: 0 }
+        for (let k = 0; k < 240; k++) {
+            let n = 1 + Math.floor(rnd() * 70)
+            let times = Array.from({ length: n }, (v, i) => `t${String(i).padStart(3, '0')}`)
+            let recs = new Map(times.map((t) => [t, { win: rnd() < 0.1 ? -1 : (rnd() < 0.5 ? 1 : 0), timeEnd: rnd() < 0.05 ? '' : 'z' }]))
+            let profitOf = [() => 0, () => 1, () => -1][k % 6] ?? (() => [2, 2, 2, 2, 2, 2, 0, -1, -1, -1, -1][Math.floor(rnd() * 11)]) //餘數1為全勝, 2為全敗, 3至5為隨機
+            let orders = Array.from({ length: k % 6 === 0 ? 0 : Math.floor(rnd() * 90) }, () => ({ //餘數0為沒有訂單
+                timeStart: rnd() < 0.05 ? 'out' : times[Math.floor(rnd() * n)],
+                timeEnd: rnd() < 0.1 ? '' : 'z',
+                uProfitOrLoss: profitOf(),
+            }))
+            let o = { ...ASSM_DEFAULT, rollWindowBars: 1 + Math.floor(rnd() * 80), rollStepBars: 1 + Math.floor(rnd() * 9), minRollResolved: Math.floor(rnd() * 3), minRollEdges: Math.floor(rnd() * 5), nBlocks: 1 + Math.floor(rnd() * 9), minBlockResolved: Math.floor(rnd() * 3), sparsePMax: 2, sparseMinN: Math.floor(rnd() * 4), sparseMinBlocks: 1 + Math.floor(rnd() * 6) }
+            let r = calcOrdersStability(buildBaseBars(times, (t) => recs.get(t)), orders, o)
+            let { hit, ...want } = naive(times, recs, orders, o)
+            assert.deepStrictEqual(Object.fromEntries(Object.keys(want).map((key) => [key, r[key]])), want, `第${k}組`)
+            if (r.track === 'sparse') {
+                assert.strictEqual(r.ok, r.edge !== null && r.edge > 0 && r.sparseP !== null && hit >= o.sparseMinBlocks, `第${k}組之區塊數`)
+            }
+            seen[r.track ?? 'none']++
+            seen.noRoll += r.nRoll === 0 ? 1 : 0
+            seen.dup += new Set(orders.map((v) => v.timeStart)).size < orders.length ? 1 : 0
+        }
+        assert.ok(Object.values(seen).every((v) => v > 10), `鑑別前提: ${JSON.stringify(seen)}`)
+    })
+
+    it('T17 耗時不隨[窗數 × 訂單數]成長: 10萬根、每根一單、逐根滾動(約10萬窗)於2秒內完成', function() {
+        let n = 100000
+        let times = Array.from({ length: n }, (v, i) => `t${String(i).padStart(6, '0')}`)
+        let base = buildBaseBars(times, (t) => ({ win: t.charCodeAt(6) % 2, timeEnd: 'z' }))
+        let orders = times.map((t) => ({ timeStart: t, timeEnd: 'z', uProfitOrLoss: t.charCodeAt(5) % 3 ? 1 : -1 }))
+        let t0 = performance.now()
+        let r = calcOrdersStability(base, orders, { rollWindowBars: 50, rollStepBars: 1 })
+        let ms = performance.now() - t0
+        assert.deepStrictEqual([r.nRoll, r.nFin], [n - 49, n])
+        assert.ok(ms < 2000, `${Math.round(ms)}毫秒`)
+    })
+
     it('T02 鑑別前提: 每一鍵之有效覆寫值(以斷言守住)確實改變該鍵所屬底下之結果', function() {
         for (let { k, v, o } of KEYS) {
             let a = calcOrdersStability(d.base, d.orders, o)

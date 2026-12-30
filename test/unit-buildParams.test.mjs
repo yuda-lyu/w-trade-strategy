@@ -1172,20 +1172,20 @@ describe('buildParams', function() {
         let MSG_BY_PERIOD = 'invalid deal.nm.byPeriod: must be an object of { avg, std } with a finite avg and a finite std > 0'
         let NEW_COLS = ['n', 'median', 'q25', 'q75', 'periods']
 
-        //SNAP_BP, 改動前(w-trade-strategy 1.0.39 搭配 w-data-trade 1.0.66)之對拍快照: 以原版 buildParams 對 test/tools/bpParity.mjs 各案(各次執行)產生之 param/ 整夾清單雜湊、meta/params.json(遮蔽 at)雜湊與回傳值雜湊; 快照不得以現行程式碼重產
+        //SNAP_BP, 改動前(w-trade-strategy 1.0.39 之原始碼)搭配 w-data-trade 1.0.115 之對拍快照: 以原版 buildParams 對 test/tools/bpParity.mjs 各案(各次執行)產生之 param/ 整夾清單雜湊、meta/params.json(遮蔽 at)雜湊與回傳值雜湊; 快照不得以現行程式碼重產
         let SNAP_BP = {
             cat4hr: [
-                { nFiles: 292, manifest: '4a72a800c042abd2abe48d5f99bfec95267a71a682ffaec1012613ef6e7c248c', meta: '22c34bf056d4fd2763bc850f20a4abdb2fbfd001a810d05c12d078f13387964b', ret: '9cc9418d65f150345f256d4fa3ad6569a69b103fc2eacc1dee6e95cf88136413' },
-                { nFiles: 292, manifest: '4a72a800c042abd2abe48d5f99bfec95267a71a682ffaec1012613ef6e7c248c', meta: '22c34bf056d4fd2763bc850f20a4abdb2fbfd001a810d05c12d078f13387964b', ret: '9dce152a9f2f6f2f2a24464455147ea47b436d5035483f1786cd4e8ee86f3ecd' },
-                { nFiles: 310, manifest: '2752a1f3c52c3159b3cb21d56233425dea3626d8f2cf4619da2d0af08e641f75', meta: 'f78a1d119dd6e6daa4f35cde304e76976754f3df2628057ad94a5baca683fe19', ret: '852b050ea9355a15c5d51576e97212c456a17cab3d76bb389ddd55de453cb872' },
-                { nFiles: 310, manifest: '8be9dd1e8a5a96fa85ea917f034ed633eb63f081d0c3b7e075dfaf133c26df63', meta: 'c778ecba5b40c7fdcf1327fb11f3fa3698dd611a851e21a5b3d8919312262c53', ret: '4ea77e49a2d79112984e9e815c1bd5e8c733c0171b548947ed040671cd1cc596' },
+                { nFiles: 292, manifest: 'd328725714eb52801c1c92bc31780a0030297c6755990a784f45e6694b689c4a', meta: 'ac731a6e13c3ada8180683d679fa0252938f2f6252d73b03de8d64c9f54b169a', ret: 'dcb22b6c366495c71334e3d9b3b697fe7da93e6079b39e4748c50ba76ae66fbc' },
+                { nFiles: 292, manifest: 'd328725714eb52801c1c92bc31780a0030297c6755990a784f45e6694b689c4a', meta: 'ac731a6e13c3ada8180683d679fa0252938f2f6252d73b03de8d64c9f54b169a', ret: '32859d059a244868ded0499eea2e32cd614dc07e3d0373ce6ef4d0b0e91cb022' },
+                { nFiles: 310, manifest: '78aff9171cde73e905751c3858e317cd869cba09d068de4f1eaeacfbe78c8821', meta: '8de83314dd82c5bc8cf4d0dcd7d73bd357d599cbf6fcf486d3b31c0ed7277b69', ret: '2d5bb086dd214e95cbb3cec36d0563f7496cf802acba600434dd691a9bf8ffdc' },
+                { nFiles: 310, manifest: 'fcf9b4ef4f3aa9a1ba1b3cf284aa6ca8005b1c5353c721fb2923ed78022d0d21', meta: 'd9042245a1407a7d367f747ec9ee50e14477ecba87f962b6bc8326f7efbf5a4c', ret: '540427bb78bf12d64c8a079ecba3623bc45e3d33891cd593962ef883b27fc1d2' },
             ],
             cat1day: [
-                { nFiles: 292, manifest: 'bb7a8b56a94b94e2b007a10f10f9222c15ac04a1743c571758ea67cf499be1b3', meta: 'b5a8c61eca27c2d83ee3256099fa37481a849d8bbefbb37abd46d047948c8541', ret: '025e50c17d2251048f99525baee5ace4456c9aa2147a243e8835505ca06e7c5d' },
-                { nFiles: 292, manifest: 'bb7a8b56a94b94e2b007a10f10f9222c15ac04a1743c571758ea67cf499be1b3', meta: '32ea0bb632203c3fcdccf72e7e09a5b556a60a06e03ffc174cd0df925ccae372', ret: 'f6328a7580c555ceaa28c9d3e89e0b84e37c76d144edcc85d204c6301a5276ab' },
+                { nFiles: 292, manifest: 'fdde9257921b413bb3c2be9a231d4e82b9fd2140e4abce10708275832accef98', meta: '3e3514d9fb5473c293667c6556ae07bc3eec5dd5ba0ba06759b182e7f9365b1c', ret: '2582da4564164d2a4be0766a0613da2ad59e3dd921b591b3ecc041f2ad5c6b85' },
+                { nFiles: 292, manifest: 'fdde9257921b413bb3c2be9a231d4e82b9fd2140e4abce10708275832accef98', meta: '9227c05480e173914c970708451239ac8c8917ddf4cc4838564f9692b4a9ad26', ret: 'e576ee66b0a6b635f4c99597c741186aba41ca1cc9755ac89707a9ecbdd8edef' },
             ],
             selfNm: [
-                { nFiles: 896, manifest: 'b0c3fdc36f6d37cf6c2d0e2f54fad5a5d87301c1c5e719c37a05dba4b75788d2', meta: '46aff792e9f8398357cf9df50416314fafa759c6258cc257280aa65818fbef91', ret: '4c7b5b5f0975c37d4af2bec3dad7378d52915f47e1b6636500279ef0da3278d9' },
+                { nFiles: 896, manifest: 'e2138a2a24e8e0b3a47292fe7ee8e5e1e284b0f542f2fde87047831a51f7f8f6', meta: 'bb1b1f8f370273e93252779c0ccaa55e632a6fe8ecc8bee21bfff8b8607d8c4b', ret: '6dbe406811e53b7b76bf3a73a9f3632bfbd0d3e90e9f4e8f91fa551cd8a638b9' },
             ],
         }
 
@@ -1309,7 +1309,7 @@ describe('buildParams', function() {
 
             for (let id of Object.keys(SCENARIOS)) {
                 for (let [tag, extra] of [['未給', {}], ['給預設值', { nmScope: 'key', nmStat: 'meanStd' }], ['給null與undefined', { nmScope: null, nmStat: undefined }]]) {
-                    it(`對拍快照[${id}、${tag}]: param/整夾、meta/params.json(遮蔽at)與回傳值(去除nmScope與nmStat)皆同改動前(目錄為OLD_DEFS)`, async function() {
+                    it(`對拍快照[${id}、${tag}]: param/整夾、meta/params.json(遮蔽at)與回傳值(去除nmScope、nmStat與keysNotWritten)皆同改動前(目錄為OLD_DEFS)`, async function() {
                         this.timeout(180000)
                         let fd = path.resolve(fdTmp, `bp-${id}-${tag.length}-${Math.random().toString(36).slice(2, 6)}`)
                         fs.mkdirSync(fd, { recursive: true })
@@ -1959,20 +1959,33 @@ describe('buildParams', function() {
                 let cS = await mkRoot('nm-oldS')
                 let cA = await mkRoot('nm-oldA')
                 let cB = await mkRoot('nm-oldB')
+                let rS = null
                 wdt.dataConvert = stripped
                 try {
                     await assert.rejects(bp(cA, { nmScope: 'period' }), { message: MSG_OLD })
                     await assert.rejects(bp(cB, { nmStat: 'medianIqr' }), { message: MSG_OLD })
-                    await bp(cS)
+                    rS = await bp(cS)
                 }
                 finally {
                     wdt.dataConvert = real
                 }
                 assert.strictEqual(wdt.dataConvert, real, '替身須已還原')
+                assert.ok(rS.keys.length > 0)
+                assert.deepStrictEqual(rS.keysNotWritten, []) //回傳列無期別者以檔名認定本次所寫出者
                 assert.ok(!fs.existsSync(path.resolve(cA.fds.meta, 'params.json')))
                 assert.ok(!fs.existsSync(path.resolve(cB.fds.meta, 'params.json')))
                 assert.strictEqual(readMetaRaw(cS), readMetaRaw(cN))
                 assert.deepStrictEqual(paramShas(cS), paramShas(cN))
+                //夾內另有不屬於這些輸出之檔者仍列出(只認定同一輸出之檔名前段)
+                fs.writeFileSync(path.resolve(cS.fds.param, 'other.json'), '[{"time":"2023-01-01T00:00:00","param":1}]', 'utf8')
+                wdt.dataConvert = stripped
+                try {
+                    rS = await bp(cS)
+                }
+                finally {
+                    wdt.dataConvert = real
+                }
+                assert.deepStrictEqual(rS.keysNotWritten, ['other'])
             })
 
             it('已凍結為period之meta於舊版w-data-trade下重跑且無須自算之鍵(nm皆已凍結)時不throw(不需新欄位); 有新鍵須自算時throw', async function() {

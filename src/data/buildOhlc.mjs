@@ -21,7 +21,7 @@ import wdc from 'w-data-csv/src/WDataCsv.mjs'
 import { makeOtt } from '../util/ott.mjs'
 import { readJsonOr, writeJson, nowIso } from '../util/fsx.mjs'
 import { putMark, dropMark } from '../util/mark.mjs'
-import { fpOhlcMarkOf } from './readOhlc.mjs'
+import { fpOhlcMarkOf, hashKlineOf } from './readOhlc.mjs'
 import { INTERVAL_SEC_DEFAULT, rawKeyOf } from '../cfg.mjs'
 import { checkBasis } from '../util/basis.mjs'
 import { hasSkippedTime } from '../util/wallClock.mjs'
@@ -405,7 +405,8 @@ let readOhlcOpt = (opt, name = 'opt') => {
  * 留用之各根(價格與溢價指數；各週期皆同)之時間標籤落在cfg.timeZone之空窗(日光節約開始等不存在之牆鐘；判定見util/wallClock.mjs之hasSkippedTime)者，於寫檔前throw `invalid <price|index> series: must not have bar times in a skipped hour of cfg.timeZone`(不含輸入值)；重複之小時(對應兩個時刻)照收，以較早之時刻計
  * 留用之各根有時間相同者(各週期、各來源皆同)，於寫檔前throw `invalid <price|index> series: must not have duplicate bar times (<各列之位置>)`，位置於分段csv為`line <列號> of <檔名>`、於外部數據為`cfg.source.<price|index>[<索引>]`(不含時間值)。原本: 4hr照寫，價格者至buildCache才失敗，溢價指數者始終不報錯; 使用方須配合: 刪除重複之列(分段檔者刪除該檔後重新抓取)
  * 寫出前另以工作根之口徑標記檢查(checkBasis之stage 'ohlc'；標記存在而口徑不同或無法解析即throw；無標記而為非預設口徑者，該口徑所綁之既有產物〔param夾、meta/params.json、各策略夾等〕須為空，否則throw；皆先於寫任何K線檔；本階段不寫標記)
- * 寫出`${cfg.keyOhlc}.json`(與cfg.useIndex時之`${cfg.keyIndex}.json`)，並將{timeFirst,timeLast,nPrice,nIndex}(非4hr時另含gaps)記錄於cfg.fds.meta/ohlc.json
+ * 寫出`${cfg.keyOhlc}.json`(與cfg.useIndex時之`${cfg.keyIndex}.json`)，並將{timeFirst,timeLast,nPrice,nIndex,hashPrice,hashIndex}(非4hr時另含gaps)記錄於cfg.fds.meta/ohlc.json；hashPrice、hashIndex為所寫兩檔內容之雜湊(無溢價指數者hashIndex為null)
+ * 回傳之changed以兩雜湊與前次紀錄比對(任一根之任一欄改變即為true；前次沒有紀錄，或其紀錄沒有雜湊〔先前版本所寫〕者為true)。原本: 只比起訖與根數，中段之值經更正者為false; 使用方須配合: 以changed決定是否重算因子與快取者，升版後首次執行為true
  * 三檔分次寫出：於第一次寫檔之前寫下未完成標記(cfg.fds.meta/ohlc.incomplete.json)，全部寫成後移除；中斷或失敗者標記仍在，讀取K線之各階段(buildParams、buildCache、普測、求解、重算)皆拒絕執行，重新執行本函數即可
  *
  * @function
@@ -413,7 +414,7 @@ let readOhlcOpt = (opt, name = 'opt') => {
  * @param {Object} [opt={}] 輸入設定物件，預設{}
  * @param {Boolean} [opt.dropIncompleteLastBar=true] 輸入是否剔除尚未收棒之最末根布林值，預設true；給了(非undefined、null)而非布林者throw `invalid opt.dropIncompleteLastBar: must be a boolean`(原本除false外皆視為true)；opt給了而非一般物件者throw `invalid opt: must be a readable object`
  * @param {Boolean} [opt.allowGaps=true] 輸入是否放行交易所來源於期間內之洞(非4hr時; 放行時各洞記入meta/ohlc.json之gaps並以console.warn提示洞數; 明給false時遇洞throw)布林值，預設true；給了而非布林者throw `invalid opt.allowGaps: must be a boolean`(原本: 除false外皆視為放行)
- * @returns {Promise} 回傳Promise，resolve為{keyOhlc,keyIndex,timeFirst,timeLast,nPrice,nIndex,changed,at}(非4hr時另含gaps：{price:{nGaps,nBars[,list]},index:{nGaps,nBars[,list]}|null,mismatch:{nOnlyPrice,nOnlyIndex[,onlyPrice,onlyIndex]}|null,edges:{headBars,tailBars}|null}，list與時刻清單只於交易所來源記)，changed為與前次meta相比數據是否有變
+ * @returns {Promise} 回傳Promise，resolve為{keyOhlc,keyIndex,timeFirst,timeLast,nPrice,nIndex,hashPrice,hashIndex,changed,at}(非4hr時另含gaps：{price:{nGaps,nBars[,list]},index:{nGaps,nBars[,list]}|null,mismatch:{nOnlyPrice,nOnlyIndex[,onlyPrice,onlyIndex]}|null,edges:{headBars,tailBars}|null}，list與時刻清單只於交易所來源記)，changed為與前次相比兩檔之內容是否有變(以雜湊判定，見上)
  * @example
  * need test in nodejs.
  *
@@ -542,6 +543,9 @@ let buildOhlc = async (cfg, opt = {}) => {
         timeFirst = arrI[0][KEY_TIME] > timeFirst ? arrI[0][KEY_TIME] : timeFirst
         timeLast = last(arrI)[KEY_TIME] < timeLast ? last(arrI)[KEY_TIME] : timeLast
     }
+    //hashPrice, hashIndex: 所寫兩檔內容之雜湊(與因子來源紀錄同一函數), 供判定本次之K線是否改變; 不作為因子與快取是否有效之依據(該等判定直接取現有檔案之雜湊)
+    let hashPrice = hashKlineOf(cfg, cfg.keyOhlc)
+    let hashIndex = arrI ? hashKlineOf(cfg, cfg.keyIndex) : null
     let meta = {
         name: cfg.name,
         symbol: cfg.symbol,
@@ -553,12 +557,14 @@ let buildOhlc = async (cfg, opt = {}) => {
         timeLast,
         nPrice: arrP.length,
         nIndex: arrI ? arrI.length : 0,
+        hashPrice,
+        hashIndex,
         ...(gaps !== null ? { gaps } : {}),
         at: nowIso(),
     }
     let fpMeta = path.resolve(cfg.fds.meta, 'ohlc.json')
     let prev = readJsonOr(fpMeta, null)
-    let changed = !prev || prev.timeLast !== meta.timeLast || prev.nPrice !== meta.nPrice || prev.nIndex !== meta.nIndex || prev.timeFirst !== meta.timeFirst
+    let changed = get(prev, 'hashPrice') !== hashPrice || get(prev, 'hashIndex') !== hashIndex //前次沒有紀錄或沒有雜湊(先前版本所寫)者視為已變
     writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
     dropMark(fpMark, 'cfg.fds.meta')
 

@@ -64,21 +64,50 @@ let readIfExists = (fun, def, opt = {}) => {
 
 
 /**
- * 資料夾不存在則建立；無法建立(含該路徑為檔案、目錄連結等非實體資料夾)即throw `invalid <name>: must allow creating the folder`(系統錯誤時其錯誤碼於err.code，建夾前之預檢拒收(該路徑為檔案、目錄連結等)無code；訊息不含路徑)
+ * 解析json檔之位元組: 以UTF-8解碼，檔首之BOM移除恰一個(同計算端與求解端所用之讀檔函數)，其他位置者不處理
+ *
+ * 供須由同一份位元組取雜湊與內容之站點；只需內容者用readJsonOr或readJsonState
+ *
+ * @function
+ * @param {Buffer|String} buf 輸入檔案之位元組或文字
+ * @returns {*} 回傳解析結果；不是合法之JSON者throw SyntaxError
+ * @example
+ *
+ * console.log(parseJsonBuf(Buffer.from('\u{FEFF}{"a":1}', 'utf8')), parseJsonBuf('[2]'))
+ * // => { a: 1 } [ 2 ]
+ *
+ */
+let parseJsonBuf = (buf) => JSON.parse(buf.toString('utf8').replace(/^\u{FEFF}/u, ''))
+
+
+//isLinkToFolder, 是否為指向既存資料夾之連結; 實體資料夾、檔案、懸空連結與狀態讀不到者皆為否
+let isLinkToFolder = (fd) => fsGetEntryKind(fd).success === 'link' && fsIsFolder(fd, { followLink: true })
+
+//isFolderOrLink, 是否為實體資料夾或指向既存資料夾之連結(因子、快取等夾可為連結, 見ensureFolder)
+let isFolderOrLink = (fd) => fsIsFolder(fd) || isLinkToFolder(fd)
+
+
+/**
+ * 資料夾不存在則建立；指向既存資料夾之目錄連結(junction、符號連結)視為已存在而可用，其內之檔案寫在連結所指處
+ *
+ * 無法建立(含該路徑為檔案、懸空連結；opt.followLink為false時另含一切連結)即throw `invalid <name>: must allow creating the folder`(錯誤碼於err.code：系統錯誤者為其錯誤碼，該路徑為檔案、連結等而於建夾前拒收者為ENOTDIR；fd不是可用之路徑字串者無code；訊息不含路徑)
  *
  * @function
  * @param {String} fd 輸入資料夾路徑字串
  * @param {String} [name='folder'] 輸入訊息所用之名稱字串(程式常數，不含路徑)
+ * @param {Object} [opt={}] 輸入設定物件，預設{}
+ * @param {Boolean} [opt.followLink=true] 輸入指向資料夾之連結是否可用布林值；策略檔之資料夾給false：其讀寫由w-trade-solve為之而該套件不收本身為連結之資料夾，清空輸出夾亦不跟進連結(見cleanFolder)，故於建夾時即拒
  * @returns {String} 回傳同一路徑字串
  * @example
  * need test in nodejs.
  *
  * ensureFolder('./data/param', 'cfg.fds.param')
  */
-let ensureFolder = (fd, name = 'folder') => {
-    if (!fsIsFolder(fd)) {
+let ensureFolder = (fd, name = 'folder', opt = {}) => {
+    let isReady = get(opt, 'followLink', true) ? isFolderOrLink : fsIsFolder
+    if (!isReady(fd)) {
         let r = fsCreateFolder(fd)
-        if (r.error && !fsIsFolder(fd)) { //他行程同時建立而本次回錯者, 資料夾已存在即達成目的
+        if (r.error && !isReady(fd)) { //他行程同時建立而本次回錯者, 資料夾已存在即達成目的
             chkFsResult(r, `invalid ${name}: must allow creating the folder`)
         }
     }
@@ -138,7 +167,7 @@ let readJsonState = (fp, msg) => {
 /**
  * 寫出json檔(自動建立上層資料夾；以暫存檔改名寫入，失敗時不留寫一半之檔與暫存檔，既有檔內容不變)
  *
- * 上層資料夾無法建立即throw `invalid <name>: must allow creating the folder`；寫入失敗(含資料非物件或陣列、無法序列化、目標為資料夾或連結等非檔案)即throw `invalid <name>: must allow writing files`；系統錯誤時其錯誤碼於err.code，寫入前之預檢拒收(如目標為資料夾、連結，或資料無法序列化)無code；訊息不含路徑
+ * 上層資料夾無法建立即throw `invalid <name>: must allow creating the folder`；寫入失敗(含資料非物件或陣列、無法序列化、目標為資料夾或連結等非檔案)即throw `invalid <name>: must allow writing files`；錯誤碼於err.code(系統錯誤者為其錯誤碼，目標為資料夾者EISDIR、為連結者EINVAL)，資料非物件或陣列、無法序列化者無code；訊息不含路徑
  *
  * @function
  * @param {String} fp 輸入檔案路徑字串
@@ -171,7 +200,7 @@ let writeJson = (fp, obj, opt = {}) => {
 /**
  * 刪除檔案並確認已不存在(原本即不存在者視為已刪除)
  *
- * 刪除失敗(權限、占用重試後仍失敗、該路徑為資料夾等)、刪除後讀不到其狀態或仍在者即throw `invalid <name>: must allow writing files`；系統錯誤時其錯誤碼於err.code，刪除前之預檢拒收無code；訊息不含路徑
+ * 刪除失敗(權限、占用重試後仍失敗、該路徑為資料夾等)、刪除後讀不到其狀態或仍在者即throw `invalid <name>: must allow writing files`；錯誤碼於err.code(系統錯誤者為其錯誤碼，該路徑為資料夾者EISDIR)，刪除後仍在者無code；訊息不含路徑
  *
  * @function
  * @param {String} fp 輸入檔案路徑字串
@@ -192,8 +221,11 @@ let removeFile = (fp, name = 'file') => {
 
 
 //jsonNamesIn, 資料夾內第1層json檔之檔名(含.json; 只列檔案, 名為x.json之資料夾與其連結不列入; 副檔名區分大小寫, 因下游讀取固定為`${key}.json`)
+//  列舉函數不收本身為連結之資料夾: 為連結者改列其所指處; 種類讀不到者以固定訊息拋錯
 let jsonNamesIn = (fd) => {
-    return fsGetFilesInFolder(fd, { levelLimit: 1 })
+    let isLink = chkFsResult(fsGetEntryKind(fd), MSG_READ_FOLDER) === 'link'
+    let fdReal = isLink ? readIfExists(() => fs.realpathSync.native(fd), fd) : fd
+    return fsGetFilesInFolder(fdReal, { levelLimit: 1 })
         .map((v) => v.name)
         .filter((f) => f.endsWith('.json'))
 }
@@ -205,9 +237,10 @@ let jsonNamesIn = (fd) => {
  * 原本: 以readdirSync列名後只比對副檔名，名為x.json之資料夾亦被當成json檔(其後讀取、刪除、計數皆誤判)；
  * 現在: 經wsemi之fsGetFilesInFolder只列檔案(資料夾與指向資料夾之連結不列入)；副檔名仍區分大小寫(下游固定讀取`${key}.json`，.JSON不屬本管線之產物)；
  * 使用方須配合: 無(資料夾內不應有名為*.json之資料夾；有者不再被計入)。
+ * 資料夾本身為指向資料夾之連結者列其所指處
  *
  * @function
- * @param {String} fd 輸入資料夾路徵字串
+ * @param {String} fd 輸入資料夾路徑字串
  * @returns {Array} 回傳主檔名字串陣列，資料夾不存在時回傳[]
  * @example
  * need test in nodejs.
@@ -215,7 +248,7 @@ let jsonNamesIn = (fd) => {
  * let keys = listJsonKeys('./data/param')
  */
 let listJsonKeys = (fd) => {
-    if (!fsIsFolder(fd)) {
+    if (!isFolderOrLink(fd)) {
         return []
     }
     return jsonNamesIn(fd).map((f) => f.slice(0, -5))
@@ -275,10 +308,10 @@ let removeEmptyArrayJsons = (fd, name = 'folder') => {
 
 
 /**
- * 計算資料夾內第1層json檔數
+ * 計算資料夾內第1層json檔數(資料夾本身為指向資料夾之連結者計其所指處)
  *
  * @function
- * @param {String} fd 輸入資料夾路徑字串；非字串即throw `invalid fd: must be a folder path string`，含NUL字元即throw `invalid fd: must not contain a NUL character`
+ * @param {String} fd 輸入資料夾路徑字串；非字串即throw `invalid fd: must be a folder path string`，含NUL字元即throw `invalid fd: must not contain a NUL character`，只有空白即throw `invalid fd: must be a non-blank string`
  * @returns {Number} 回傳檔數，資料夾不存在時為0
  * @example
  * need test in nodejs.
@@ -287,7 +320,7 @@ let removeEmptyArrayJsons = (fd, name = 'folder') => {
  */
 let countJson = (fd) => {
     chkPathStr(fd, 'fd')
-    if (!fsIsFolder(fd)) {
+    if (!isFolderOrLink(fd)) {
         return 0
     }
     return jsonNamesIn(fd).length
@@ -318,7 +351,7 @@ let countJsonOrThrow = (fd) => {
 /**
  * 清空資料夾內全部檔案與子資料夾(不存在則建立)
  *
- * 只刪除實體資料夾(不跟進目錄連結)；該路徑為檔案、目錄連結等非實體資料夾或刪除失敗即throw `invalid <name>: must allow cleaning the folder`，清除後無法建立即throw `invalid <name>: must allow creating the folder`；系統錯誤時其錯誤碼於err.code，刪除前之預檢拒收(該路徑為檔案、目錄連結等非實體資料夾)無code；訊息不含路徑
+ * 只刪除實體資料夾(不跟進目錄連結)；該路徑為檔案、目錄連結等非實體資料夾或刪除失敗即throw `invalid <name>: must allow cleaning the folder`，清除後無法建立即throw `invalid <name>: must allow creating the folder`；錯誤碼於err.code：系統錯誤者為其錯誤碼，該路徑為檔案、目錄連結等非實體資料夾者為ENOTDIR；訊息不含路徑
  * 刪除函數回報成功後另取一次該路徑之狀態，確認已不存在才建立(刪除函數可能於讀不到該資料夾之狀態時當成不存在而未刪即回報成功)：讀不到狀態者(權限、占用等)與仍在者皆以同一清空失敗之訊息throw，前者帶系統錯誤碼，後者無系統錯誤可帶而無code
  * 上述確認未過時舊檔之狀況有二：刪除函數因讀不到狀態而未刪者，舊檔不變；已刪除而只是確認時讀不到者，該資料夾已不存在；二者皆於排除後重跑即可(後者由重跑重新建立)
  *
@@ -337,7 +370,7 @@ let cleanFolder = (fd, name = 'folder') => {
     if (chkFsResult(fsGetEntryKind(fd), msg) !== 'none') { //確認已不存在: 刪除函數讀不到狀態時可能當成不存在而未刪, 不可據以沿用舊檔
         throw new Error(msg)
     }
-    return ensureFolder(fd, name)
+    return ensureFolder(fd, name, { followLink: false })
 }
 
 
@@ -355,4 +388,4 @@ let cleanFolder = (fd, name = 'folder') => {
 let nowIso = () => new Date().toISOString()
 
 
-export { MSG_READ_FOLDER, readIfExists, ensureFolder, readJsonOr, readJsonState, writeJson, removeFile, listJsonKeys, removeEmptyArrayJsons, countJson, countJsonOrThrow, cleanFolder, nowIso }
+export { MSG_READ_FOLDER, readIfExists, parseJsonBuf, ensureFolder, readJsonOr, readJsonState, writeJson, removeFile, listJsonKeys, removeEmptyArrayJsons, countJson, countJsonOrThrow, cleanFolder, nowIso }

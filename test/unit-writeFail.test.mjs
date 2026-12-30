@@ -275,7 +275,7 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
 
     describe('ensureFolder與cleanFolder', function() {
 
-        it('W01 ensureFolder: 目錄連結(非實體資料夾)與檔案占用皆以固定訊息拒, 指向處不變', async function() {
+        it('W01 ensureFolder: 檔案占用與懸空之目錄連結以固定訊息拒; 指向資料夾之目錄連結視為既有之資料夾, followLink為false者仍拒; 指向處不變', async function() {
             let d = freshDir()
             let t = path.resolve(d, 't')
             fs.mkdirSync(t)
@@ -283,10 +283,20 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             let link = path.resolve(d, 'lk')
             fs.symlinkSync(t, link, isWin ? 'junction' : 'dir')
             links.push(link)
-            assert.throws(() => ensureFolder(link, 'cfg.fds.ohlc'), failsWith(msgCreate('cfg.fds.ohlc'), preCode(fsCreateFolder(link))))
+            assert.strictEqual(ensureFolder(link, 'cfg.fds.ohlc'), link)
+            assert.throws(() => ensureFolder(link, 'cfg.fds.ohlc', { followLink: false }), failsWith(msgCreate('cfg.fds.ohlc'), preCode(fsCreateFolder(link))))
+            let t2 = path.resolve(d, 't2')
+            fs.mkdirSync(t2)
+            let dangling = path.resolve(d, 'lk2')
+            fs.symlinkSync(t2, dangling, isWin ? 'junction' : 'dir')
+            links.push(dangling)
+            fs.rmdirSync(t2)
+            assert.throws(() => ensureFolder(dangling, 'cfg.fds.ohlc'), failsWith(msgCreate('cfg.fds.ohlc'), preCode(fsCreateFolder(dangling))))
+            assert.strictEqual(fs.existsSync(t2), false, '不於懸空連結之指向處建夾')
             let f = path.resolve(d, 'f')
             fs.writeFileSync(f, 'f11', 'utf8')
             assert.throws(() => ensureFolder(f, 'cfg.fds.meta'), failsWith(msgCreate('cfg.fds.meta'), preCode(fsCreateFolder(f))))
+            assert.throws(() => ensureFolder(f), failsWith(msgCreate('folder'), preCode(fsCreateFolder(f)))) //未給名稱者之預設
             assert.deepStrictEqual([fs.readdirSync(t), fs.readFileSync(f, 'utf8')], [['keep.txt'], 'f11'])
             //只判定路徑最末段: 上層經目錄連結之實體資料夾照常建立、寫入與清空
             let under = path.resolve(link, 'sub9')

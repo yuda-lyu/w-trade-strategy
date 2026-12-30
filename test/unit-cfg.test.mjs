@@ -146,6 +146,21 @@ describe('cfg', function() {
         assert.deepStrictEqual(c.settings, { uIni: 1000, uTrade: 1, rFee: 0.0005 })
     })
 
+    it('cfg.settings內值為undefined或null之鍵視為未給: 取預設值, 沒有預設值者不出現於回傳; 0、空字串與false不是未給', function() {
+        let def = { uIni: 1000, uTrade: 1, rFee: 0.0005 }
+        for (let v of [undefined, null]) {
+            assert.deepStrictEqual(normalizeCfg({ ...base(), settings: v }).settings, def)
+            for (let k of [...Object.keys(def), 'unit']) {
+                let c = normalizeCfg({ ...base(), settings: { [k]: v } })
+                assert.deepStrictEqual(c.settings, def, k)
+                assert.deepStrictEqual(normalizeCfg(c).settings, def, k)
+            }
+            assert.deepStrictEqual(normalizeCfg({ ...base(), settings: { uIni: 5000, uTrade: v, rFee: 0 } }).settings, { uIni: 5000, uTrade: 1, rFee: 0 })
+        }
+        assert.deepStrictEqual(normalizeCfg({ ...base(), settings: { uIni: '', rFee: false } }).settings, { uIni: '', uTrade: 1, rFee: false })
+        assert.throws(() => normalizeCfg({ ...base(), settings: { other: null } }), { message: 'invalid cfg.settings: must only have keys uIni, uTrade, rFee, unit' }) //不認得之鍵不因值為null而略過
+    })
+
     it('fds預設於root下之固定子夾, 可逐一覆寫', function() {
         let c = normalizeCfg({ ...base(), fds: { strategies: './test/_tmp/else/lib' } })
         assert.strictEqual(c.fds.ohlc, path.resolve('./test/_tmp/cfg-root/ohlc'))

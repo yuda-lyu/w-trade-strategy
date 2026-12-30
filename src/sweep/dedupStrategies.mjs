@@ -1,10 +1,30 @@
+import get from 'lodash-es/get.js'
 import map from 'lodash-es/map.js'
-import orderBy from 'lodash-es/orderBy.js'
 import { eqYrOf } from './common.mjs'
+
+
+//tieOf, eqYr相同時排定次序所依之字串陣列: 方向、各條件之鍵、比較符號、門檻, 止盈、止損; 末為三者之json, 使內容不同者(如門檻為數字與同值之數字字串)必分得出先後
+let tieOf = ({ mode, conds, settings }) => [
+    ...[mode, ...map(conds, 'key'), ...map(conds, 'sym'), ...map(conds, 'th'), get(settings, 'rTakeProfit'), get(settings, 'rStopLoss')].map(String),
+    JSON.stringify([mode, conds, settings]),
+]
+
+//cmpTie, 依tieOf逐項比字碼單元(不依語系); 各項皆同者為0(內容相同, 先後不影響結果)
+let cmpTie = (a, b) => {
+    let as = tieOf(a)
+    let bs = tieOf(b)
+    let i = as.findIndex((v, k) => v !== bs[k])
+    if (i < 0) {
+        return 0
+    }
+    return as[i] < bs[i] ? -1 : 1
+}
 
 
 /**
  * 入庫前之進場重疊去重：同向(mode)且共用至少一個cond key之策略間，進場位元遮罩之Jaccard(交集/聯集)>overlap視為同質，只留eqYr較高者(greedy)
+ *
+ * eqYr相同者依「方向、各條件之鍵、比較符號、門檻、止盈、止損」之固定次序(逐項比字碼單元，由小至大)取先者，故結果與輸入次序無關(普測之各工作完成先後不定)
  *
  * 治「同一訊號的多重包裝」；限制：不同key但高度相關之同質策略不在比對範圍
  *
@@ -41,7 +61,8 @@ let dedupStrategies = (items, overlap) => {
         return c
     }
 
-    let sorted = orderBy(items.map((s) => ({ s, eqYr: eqYrOf(s.summary) ?? -Infinity, cnt: cntOf(s._entMask) })), ['eqYr'], ['desc'])
+    let sorted = items.map((s) => ({ s, eqYr: eqYrOf(s.summary) ?? -Infinity, cnt: cntOf(s._entMask) }))
+        .sort((a, b) => (a.eqYr === b.eqYr ? cmpTie(a.s, b.s) : b.eqYr - a.eqYr))
     let kept = []
     let byKeyMode = new Map()
     let nDrop = 0

@@ -16,6 +16,7 @@ import iseobj from 'wsemi/src/iseobj.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import pathOptOf, { chkPathStr } from './util/chkPath.mjs'
+import isKeyName, { FILE_NAME_MAX } from './util/keyName.mjs'
 import { chkWallClockBound } from './util/wallClock.mjs'
 import { optObj, optTime, readerOfNested } from './util/readOpt.mjs'
 
@@ -266,13 +267,14 @@ let rawKeyOf = (cfg) => {
  * useIndex預設true(須同時有price與index), 外部數據未給index時自動為false; 為false時基於index之參數將於buildParams被剔除
  * train為訓練期{timeStart,timeEnd[,timeEndByMode:{long,short}]}, 為最佳化求解與普測之評估區間; timeEnd(與timeEndByMode)為最後一根納入之K線之開盤時刻(該根整根納入; 每根1日而期間止於D日00:00者應寫D−1日00:00); 未給時僅能執行數據與參數階段
  * 牆鐘界線(dayStart之00:00〔抓取起點，亦為timeBegin未給時之預設；恆檢〕、給了之timeBegin、train之timeStart、timeEnd、timeEndByMode；各於其格式檢核通過後立即檢)落在timeZone之空窗(日光節約開始等不存在之牆鐘)或重複之小時(日光節約結束等對應兩個時刻之牆鐘)即throw `invalid <cfg.timeBegin|cfg.dayStart|cfg.train.timeStart|cfg.train.timeEnd|cfg.train.timeEndByMode.long|cfg.train.timeEndByMode.short>: must not be in a skipped or repeated hour of cfg.timeZone`(不含輸入值；判定見util/wallClock.mjs之wallClockKindOf)；無日光節約之時區(UTC、1980年以後之Asia/Taipei)不受影響；timeZone無效者不在此檢(由各階段建立時間函數處拋)
- * settings為策略之資金與手續費(預設{uIni:1000,uTrade:1,rFee:0.0005}); 可另給unit(基礎單位{rule,buffer,units}, 見normalizeUnit; rule須記asOf與source), 給予時普測、求解與策略庫重算之每單名義依基礎單位, uIni為研究用本金(須為有效正數, 數字或數字字串, 通過即轉為數值; 只作策略庫重算統計超過者之基準, 只列不判, 普測與求解不以之判定), unit內之數字字串亦轉為數值後落地, unit隨策略檔落地; 未給unit時行為不變(uIni等設定原樣)
+ * settings為策略之資金與手續費(預設{uIni:1000,uTrade:1,rFee:0.0005}); 各鍵給undefined或null者視為未給(取預設; unit則不出現於回傳); 可另給unit(基礎單位{rule,buffer,units}, 見normalizeUnit; rule須記asOf與source), 給予時普測、求解與策略庫重算之每單名義依基礎單位, uIni為研究用本金(須為有效正數, 數字或數字字串, 通過即轉為數值; 只作策略庫重算統計超過者之基準, 只列不判, 普測與求解不以之判定), unit內之數字字串亦轉為數值後落地, unit隨策略檔落地; 未給unit時行為不變(uIni等設定原樣)
  * cfg之鍵只認CFG_KEYS，打錯之鍵拋錯(靜默接受會使正名鍵維持預設而無人察覺)；cfg須為一般物件(陣列、Date、Map、類別實例皆拒，throw `invalid cfg`)，只讀其自有屬性(繼承而來之鍵不讀)
  * 巢狀設定亦只認已知之鍵：settings為uIni、uTrade、rFee、unit(其內為rule、buffer、units；rule可另記其他欄位)，train為timeStart、timeEnd、timeEndByMode(其內為long、short)，fds為FDS所列者，source為物件時為price、index；含其他鍵即throw `invalid cfg.<名稱>: must only have keys <可用之鍵>`(不列傳入之鍵名)，給了而非一般物件即throw(settings、fds、train.timeEndByMode之訊息為`invalid cfg.<名稱>: must be an object`)。原本: 不認得之鍵與非物件者靜默忽略而改用預設(如settings.rfee使手續費維持0.0005、fds.stratgies使策略庫寫到預設位置); 現在: 拒收; 使用方須配合: 更正鍵名，附記用之欄位移出cfg
  * train.timeEndByMode.long、short給了(非undefined、null)而非有效時間字串(含空字串)即throw `invalid cfg.train.timeEndByMode.<long|short>: must be a time string 'YYYY-MM-DDTHH:mm:ss'`(原本非字串與空字串者靜默改用train.timeEnd)
+ * name與interval組成K線檔名與下載資料夾名，須為單一檔名可用之字串(各平台皆依Windows之規則，見util/keyName.mjs之isKeyName)，不合即throw `invalid cfg.<name|interval>: must be a string usable as a single file name`；K線檔名`<name>_price_<interval>.json`逾255個字元者throw `invalid cfg.name: must be short enough for the K-line file name <name>_price_<interval>.json to have at most 255 characters`
  * 決定資料口徑之鍵嚴格讀取(輸入參數之檢測機制K3例外): dayStart(須為有效日期字串'YYYY-MM-DD')、timeBegin(須為有效時間字串'YYYY-MM-DDTHH:mm:ss')、useIndex(須為布林)、timeZone(須為非空字串)給了(非undefined、null)而不合即throw `invalid cfg.<鍵>: must be <描述>`(不含輸入值)，未給取預設。原本: 靜默改用預設(如dayStart:'2021/05/01'或'2022-02-30'得'2020-01-01'、useIndex:'false'得true、timeZone非字串得'Asia/Taipei'); 不足: 使用者以為已指定而資料口徑悄悄不同; 現在: 拒收; 使用方須配合: 給了者須為有效值，不指定請省略該鍵或給null(空字串不再視為未給)
  * root、name、symbol、interval無效之訊息改為不含輸入值之固定詞彙(`invalid cfg.root: must be a folder path string`、`invalid cfg.<name|symbol|interval>: must be a non-empty string`、`invalid cfg.interval: must be one of <內建週期> unless cfg.intervalSec is given`，train之時間字串同，原本回顯輸入值於括號內，Symbol等值使訊息組裝本身拋TypeError)，使用方比對訊息字串者須配合
- * 路徑: root須為資料夾路徑字串；fds各鍵未給(undefined、null或空字串)取root下之同名子夾；root與fds各鍵給了而非字串即throw `invalid cfg.<root|fds.<鍵>>: must be a folder path string`，含NUL字元即throw `invalid cfg.<root|fds.<鍵>>: must not contain a NUL character`(訊息不含輸入值)
+ * 路徑: root須為資料夾路徑字串；fds各鍵未給(undefined、null或空字串)取root下之同名子夾；root與fds各鍵給了而非字串即throw `invalid cfg.<root|fds.<鍵>>: must be a folder path string`，含NUL字元即throw `invalid cfg.<root|fds.<鍵>>: must not contain a NUL character`，只有空白即throw `invalid cfg.<root|fds.<鍵>>: must be a non-blank string`(訊息不含輸入值)
  *
  * @function
  * @param {Object} cfg 輸入設定物件
@@ -327,9 +329,13 @@ let normalizeCfg = (cfg = {}) => {
     root = path.resolve(chkPathStr(root, 'cfg.root'))
 
     //name, symbol, interval(必須參數, 無效即拋固定訊息, 不回顯輸入值)
+    //  name與interval組成資料夾名與檔名, 另須為單一檔名可用之字串(先於任何建夾與寫檔)
     let name = rd.read('name')
     if (!isestr(name)) {
         throw new Error(`invalid cfg.name: must be a non-empty string`)
+    }
+    if (!isKeyName(name)) {
+        throw new Error(`invalid cfg.name: must be a string usable as a single file name`)
     }
     let symbol = rd.read('symbol')
     if (!isestr(symbol)) {
@@ -338,6 +344,12 @@ let normalizeCfg = (cfg = {}) => {
     let interval = rd.read('interval')
     if (!isestr(interval)) {
         throw new Error(`invalid cfg.interval: must be a non-empty string`)
+    }
+    if (!isKeyName(interval)) {
+        throw new Error(`invalid cfg.interval: must be a string usable as a single file name`)
+    }
+    if (`${name}_price_${interval}.json`.length > FILE_NAME_MAX) { //溢價指數之檔名等長
+        throw new Error(`invalid cfg.name: must be short enough for the K-line file name <name>_price_<interval>.json to have at most ${FILE_NAME_MAX} characters`)
     }
     let isec = intervalSec(interval, givenOf('intervalSec'))
 
@@ -439,18 +451,18 @@ let normalizeCfg = (cfg = {}) => {
         fds[k] = fd !== null ? path.resolve(fd) : path.resolve(root, k)
     }
 
-    //settings, 策略之資金與手續費(與使用端既有管線一致: uIni 1000、uTrade 1、rFee 0.0005)
+    //settings, 策略之資金與手續費(與使用端既有管線一致: uIni 1000、uTrade 1、rFee 0.0005); 各鍵之undefined與null為未給: 取預設, 無預設者(unit)不出現於回傳
     let settingsGiven = strictOf('settings', isPlainObj, 'an object')
     readerOfNested(settingsGiven, 'cfg.settings', SETTINGS_KEYS)
     let settings = {
         uIni: 1000,
         uTrade: 1,
         rFee: 0.0005,
-        ...settingsGiven,
+        ...Object.fromEntries(Object.entries(settingsGiven ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     }
 
-    //settings.unit, 基礎單位(下單之基礎單位 = 交易所之最小可下單數量), 給予時正規化(數字字串轉為數值)並檢查研究用本金uIni(有效正數, 數字或數字字串, 通過即轉為數值; 檢測之值即使用之值); 未給或為null時視同未給(原樣保留, 各階段以是否為物件判定)
-    if (settings.unit !== undefined && settings.unit !== null) {
+    //settings.unit, 基礎單位(下單之基礎單位 = 交易所之最小可下單數量), 給予時正規化(數字字串轉為數值)並檢查研究用本金uIni(有效正數, 數字或數字字串, 通過即轉為數值; 檢測之值即使用之值)
+    if (settings.unit !== undefined) {
         settings.unit = normalizeUnit(settings.unit, 'cfg.settings.unit')
         if (!isenum(settings.uIni, { gt: 0 })) {
             throw new Error(`invalid cfg.settings.uIni: must be a positive number`)

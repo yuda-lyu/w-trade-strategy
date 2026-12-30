@@ -174,19 +174,28 @@ describe('wallClock(訓練期等牆鐘界線落在空窗或重複之小時者拒
         assert.ok(!fs.existsSync(path.join(fdTmp, 'r')), 'normalizeCfg不建資料夾')
     })
 
-    it('K3 台北、UTC不受影響: 2026年全年每小時之標籤作訓練期終點與資料起點皆通過、原樣回傳', function() {
-        this.timeout(600000) //17520次之純計算, 無等待; 平時約2分鐘, 機器忙時逾180秒
-        let n = 0
+    //K3之全年每小時依時區與季分案(每案約2190次之純計算, 合計17520次), 使單案之耗時遠低於預設時限; 末案核對各案之標籤合起來恰為2個時區 × 全年8760小時
+    describe('K3 台北、UTC不受影響: 2026年全年每小時之標籤作訓練期終點與資料起點皆通過、原樣回傳', () => {
+        let seen = new Set()
+        let day = (q) => Date.UTC(2026, 3 * q, 1)
         for (let tz of ['Asia/Taipei', 'UTC']) {
-            for (let h = 0; h < 365 * 24; h++) {
-                let t = labelOf(Date.UTC(2026, 0, 1) + h * 3600000, 'UTC') //UTC之每小時標籤(台北之每小時亦同為整點)
-                let cfg = cfgOf(tz, '1hr', { timeBegin: t, train: { timeStart: '2025-01-01T00:00:00', timeEnd: t > '2025-01-01T00:00:00' ? t : '2027-01-01T00:00:00' } })
-                assert.ok(cfg.timeBegin === t && cfg.train.timeEnd === t, `${tz} ${t}`) //K3
-                n++
+            for (let q = 0; q < 4; q++) {
+                it(`${tz} 第${q + 1}季`, () => {
+                    for (let ms = day(q); ms < day(q + 1); ms += 3600000) {
+                        let t = labelOf(ms, 'UTC') //UTC之每小時標籤(台北之每小時亦同為整點)
+                        let cfg = cfgOf(tz, '1hr', { timeBegin: t, train: { timeStart: '2025-01-01T00:00:00', timeEnd: t } })
+                        assert.ok(cfg.timeBegin === t && cfg.train.timeEnd === t, `${tz} ${t}`) //K3
+                        seen.add(`${tz} ${t}`)
+                    }
+                })
             }
         }
-        assert.strictEqual(n, 2 * 365 * 24)
-        //同一組紐約、倫敦之空窗與重複之標籤於台北、UTC皆為唯一而通過
+        it('以上各案之標籤合計為2個時區 × 全年8760小時, 無遺漏', () => {
+            assert.strictEqual(seen.size, 2 * 365 * 24)
+        })
+    })
+
+    it('K3 紐約、倫敦之空窗與重複之小時之標籤於台北、UTC皆為唯一而通過', () => {
         for (let tz of ['Asia/Taipei', 'UTC']) {
             for (let v of BAD) {
                 assert.strictEqual(cfgOf(tz, '1hr', { train: { timeStart: '2025-01-01T00:00:00', timeEnd: v.t } }).train.timeEnd, v.t)

@@ -20,6 +20,7 @@ import { buildFdTmp, cfgOf, writeCacheStub } from './tools/synthKit.mjs'
 //  R02 含NUL字元即拒, 訊息`invalid <名稱>: must not contain a NUL character`; 訊息不含輸入值
 //  R03 拒收先於任何寫檔(工作根之檔案與資料夾不增不減)
 //  R04 未給(undefined、null、空字串)取預設(行為同既有)
+//  R05 只有空白之字串(半形、全形、不換行空白、定位、換行)即拒, 訊息`invalid <名稱>: must be a non-blank string`, 先於任何寫檔; 前後另有空白而本身有內容者不拒
 //合成資料: 各案之錯誤值逐一相異; 工作根以合成設定建立, 先觸快取以最小之有效檔代之(sweepCfgOf讀其比例與方向)
 
 
@@ -33,6 +34,9 @@ let unit = { rule: { stepSize: 0.1, minQty: 0.1, minNotional: 5, asOf: '2026-01-
 let BAD_TYPES = [123, 0, true, false, {}, [], () => 1, Symbol('s')]
 //含NUL之錯誤值: 前綴為本檔暫存夾(訊息若回顯即可辨)
 let nulValues = () => [`${path.resolve(fdTmp, 'nul')}${NUL}`, `${NUL}`, `${root}${path.sep}x${NUL}y`]
+
+//只有空白之錯誤值: 半形、多個半形、全形、不換行空白、定位、換行
+let BLANKS = [' ', '   ', '\u3000', '\u00A0', '\t', '\r\n']
 
 //snap, 工作根之全部項目(相對路徑與型別)
 let snap = () => fs.readdirSync(fdTmp, { recursive: true, withFileTypes: true }).map((e) => `${path.relative(fdTmp, path.join(e.parentPath, e.name))}${e.isDirectory() ? '/' : ''}`).sort()
@@ -96,6 +100,23 @@ describe('路徑輸入之入口檢測(TS-35)', function() {
 
     it('前提: 入口全集之筆數(新增或移除入口時須同步本表)', function() {
         assert.deepStrictEqual([entries().length, FDS.length], [32, 8])
+    })
+
+    for (let [label, name, , call] of entries()) {
+        it(`R05、R03 ${label}: 只有空白之字串以固定訊息拒收`, async function() {
+            for (let v of BLANKS) {
+                await rejectsExact(() => call(v), `invalid ${name}: must be a non-blank string`).catch((e) => {
+                    throw new Error(`只有空白(${JSON.stringify(v)}): ${e.message}`)
+                })
+            }
+        })
+    }
+
+    it('R05 只有空白之判定只及整個字串: 前後有空白而本身有內容者照收', function() {
+        let base = cfgOf(fdTmp, 60).cfg
+        for (let v of [' a', 'a b']) {
+            assert.strictEqual(normalizeCfg({ ...base, fds: { param: path.join(root, v) } }).fds.param, path.resolve(root, v))
+        }
     })
 
     for (let [label, name, kind, call] of entries()) {

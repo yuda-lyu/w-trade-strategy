@@ -8,7 +8,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import loadKLinesTpSl from 'w-trade-backtest/src/loadKLinesTpSl.mjs'
-import { MSG_READ_FOLDER, readIfExists } from '../util/fsx.mjs'
+import { MSG_READ_FOLDER, parseJsonBuf, readIfExists } from '../util/fsx.mjs'
 import sha256Of from '../util/sha256.mjs'
 
 
@@ -109,24 +109,21 @@ let readCache = (fpCache, name) => {
         return null
     }
 
-    //buf, text, 雜湊與解析取自同一次讀得之位元組; 上列檢查之後才被移除者為null
-    let r = readIfExists(() => {
-        let buf = fs.readFileSync(fpCache)
-        return { buf, text: buf.toString('utf8') }
-    }, null)
-    if (r === null) {
+    //buf, 雜湊與解析取自同一次讀得之位元組; 上列檢查之後才被移除者為null
+    let buf = readIfExists(() => fs.readFileSync(fpCache), null)
+    if (buf === null) {
         return null
     }
 
     let combos = null
     try {
-        combos = combosOf(JSON.parse(r.text.replace(/^\uFEFF/, ''))) //檔首之BOM移除恰一個, 同worker所用之載入函數
+        combos = combosOf(parseJsonBuf(buf))
     }
     catch (err) {} //不是合法之JSON
     if (combos === null) {
         throw new Error(`invalid ${name}: must be a cache file written by buildCache`)
     }
-    return { ...combos, hash: sha256Of(r.buf) }
+    return { ...combos, hash: sha256Of(buf) }
 }
 
 

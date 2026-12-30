@@ -148,7 +148,7 @@ let createCore = (init) => {
                 for (let tpsl of candTpsls) {
                     let orders = tbl.ordersFromBars(mode, tpsl, entTimes, optOrders)
                     let sm = calcOrdersSummarySimple(sc.uIni, orders, sc.tr.ts, sc.tr.te, { skipSort: true, ...(sc.barTime || {}) }) //給時間口徑時依之計回測天數; w-trade-backtest >= 1.1.71無ott參數
-                    if (sm.numTradeFin <= numTradeFinMin) {
+                    if (sm.numTradeFin <= Math.max(numTradeFinMin, 0)) { //沒有任何已平倉者一律不納入(其等效年化為0而非缺值)
                         continue
                     }
                     let eqYr = eqYrOf(sm)

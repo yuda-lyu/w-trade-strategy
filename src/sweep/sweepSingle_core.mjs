@@ -12,7 +12,7 @@ import { eqYrOf } from './common.mjs'
 //  createCore(sc) → core(job): 對「一個因子」跑mode(快取所建之方向) × tpsl × th × sym全掃描, 每方向選best等效年化策略
 //  job = { factor, arr, numTradeFinMin, useAssm, usePlateau }
 //    · arr: 該因子訓練期序列(主程序讀好傳入)
-//    · numTradeFinMin: best納入比較的已平倉筆數門檻(須大於此值)
+//    · numTradeFinMin: best納入比較的已平倉筆數門檻(須大於此值; 沒有任何已平倉者一律不納入, 不論此值是否為負: 其等效年化為0而非缺值, 不能以有無等效年化排除)
 //    · useAssm: 訓練期穩定度gate(預設關: 某消融實驗確證訓練窗gate對前向有害, 留opt-in)
 //    · usePlateau: th鄰域平台檢查(預設關, 同上)
 //  選法: 候選(過numTradeFin門檻)按eqYr由高至低, 取「第一個通過plateau+穩定度gate」者; 全不過 → 該方向不輸出
@@ -138,7 +138,7 @@ let createCore = (sc) => {
 
             //2) 候選=過樣本門檻者, 按eqYr由高至低; 取第一個通過plateau+穩定度gate者
             let cands = rows
-                .filter((r) => r.eqYr != null && r.summary.numTradeFin > numTradeFinMin)
+                .filter((r) => r.eqYr != null && r.summary.numTradeFin > Math.max(numTradeFinMin, 0))
                 .sort((a, b) => b.eqYr - a.eqYr)
             let best = null
             for (let c of cands) {

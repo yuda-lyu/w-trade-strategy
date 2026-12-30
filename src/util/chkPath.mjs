@@ -1,5 +1,7 @@
 /**
- * 路徑輸入之入口檢測: 須為不含NUL字元之字串, 不合即throw固定訊息(只帶參數名與種類, 不含輸入值)
+ * 路徑輸入之入口檢測: 須為不含NUL字元、且不是只有空白之字串, 不合即throw固定訊息(只帶參數名與種類, 不含輸入值)
+ *
+ * 只有空白者(含全形空白、定位字元等; trim後為空而原字串不為空)throw `invalid <name>: must be a non-blank string`；空字串照原樣通過，是否視為未給由呼叫端決定(見pathOptOf)
  *
  * @function
  * @param {*} v 輸入欲檢測之值
@@ -25,6 +27,9 @@ let chkPathStr = (v, name, kind = 'folder') => {
     }
     if (v.includes('\u{0}')) {
         throw new Error(`invalid ${name}: must not contain a NUL character`)
+    }
+    if (v !== '' && v.trim() === '') { //只有空白: 解析後為工作目錄下名稱為空白之資料夾, 多為設定漏填
+        throw new Error(`invalid ${name}: must be a non-blank string`)
     }
     return v
 }

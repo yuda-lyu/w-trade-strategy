@@ -4,6 +4,7 @@ import path from 'path'
 import normalizeCfg from '../src/cfg.mjs'
 import buildOhlc, { isBarComplete, checkBarGrid, gapsOf, edgesOf } from '../src/data/buildOhlc.mjs'
 import { makeOtt } from '../src/util/ott.mjs'
+import sha256Of from '../src/util/sha256.mjs'
 import { buildFdTmp, cfgOf, genArrPrice, genArrIndex, genTimes } from './tools/synthKit.mjs'
 
 
@@ -42,6 +43,42 @@ describe('buildOhlc', function() {
         assert.strictEqual(meta.keyIndex, 'TST_index_4hr')
         let r2 = await buildOhlc(c)
         assert.strictEqual(r2.changed, false)
+    })
+
+    it('changed以兩份檔案之內容雜湊判定: 起訖與根數不變而中段一根之一欄更正(價格、成交量或溢價指數)、改為不用溢價指數者皆為true; 內容不變而前次之紀錄沒有雜湊(先前版本所寫)、不存在或損毀者亦為true, 其後即為false', async function() {
+        let { cfg, arrP, arrI } = cfgOf(fdTmp, 40, { root: path.resolve(fdTmp, 'chg') })
+        let c = normalizeCfg(cfg)
+        let fpMeta = path.resolve(c.fds.meta, 'ohlc.json')
+        let readMeta = () => JSON.parse(fs.readFileSync(fpMeta, 'utf8'))
+        let shaOf = (key) => sha256Of(fs.readFileSync(path.resolve(c.fds.ohlc, `${key}.json`)))
+        let at = (arr, i, ov) => arr.map((v, k) => (k === i ? { ...v, ...ov } : v))
+        let run = (price, index, ov = {}) => buildOhlc(normalizeCfg({ ...cfg, ...ov, source: index ? { price, index } : { price } }))
+        let r0 = await run(arrP, arrI)
+        assert.deepStrictEqual([r0.changed, r0.hashPrice, r0.hashIndex], [true, shaOf(c.keyOhlc), shaOf(c.keyIndex)])
+        assert.deepStrictEqual([readMeta().hashPrice, readMeta().hashIndex], [r0.hashPrice, r0.hashIndex])
+        assert.strictEqual((await run(arrP, arrI)).changed, false)
+        let steps = [
+            ['價格', at(arrP, 17, { Close: arrP[17].Close + 0.125 }), arrI],
+            ['成交量', at(arrP, 17, { Volumn: arrP[17].Volumn + 3 }), arrI],
+            ['溢價指數', arrP, at(arrI, 21, { Close: arrI[21].Close + 0.00001 })],
+        ]
+        for (let [label, p, i] of steps) {
+            assert.strictEqual((await run(arrP, arrI)).nPrice, 40)
+            let r = await run(p, i)
+            assert.deepStrictEqual([r.changed, r.nPrice, r.nIndex, r.timeFirst, r.timeLast], [true, 40, 40, arrP[0].time, arrP[39].time], label)
+            assert.strictEqual((await run(p, i)).changed, false, label)
+        }
+        await run(arrP, arrI)
+        let rNo = await run(arrP, null, { useIndex: false })
+        assert.deepStrictEqual([rNo.changed, rNo.hashIndex, readMeta().hashIndex], [true, null, null])
+        assert.strictEqual((await run(arrP, null, { useIndex: false })).changed, false)
+        await run(arrP, arrI)
+        let { hashPrice, hashIndex, ...old } = readMeta()
+        for (let write of [() => fs.writeFileSync(fpMeta, JSON.stringify(old), 'utf8'), () => fs.rmSync(fpMeta), () => fs.writeFileSync(fpMeta, '{bad', 'utf8')]) {
+            write()
+            assert.strictEqual((await run(arrP, arrI)).changed, true)
+            assert.strictEqual((await run(arrP, arrI)).changed, false)
+        }
     })
 
     it('timeBegin過濾; index截齊至price最末; async函數來源', async function() {

@@ -21,6 +21,9 @@
 | 全部 worker 已結束而沒有停止條件成立且有 worker 失敗者,`start()` 以首個錯誤拒絕、`state` 為 `'error'`,已完成之輪數與錯誤由 `status()` 取得 | 落地(晚於 1.0.89;不相容之改變) | TS-15;`unit-stages` |
 | 重算:選項先於任何讀檔檢查(`readRecomputeOpt`);續跑紀錄與本次不符而輸出夾已有策略檔者,只建議換新的輸出夾與紀錄夾 | 落地(晚於 1.0.89) | TS-57、TS-64;`unit-entry`、`unit-stages`、`unit-recompute` |
 
+| 重算每次只載入該策略引用之序列,每個執行緒至多留 2 組「時間窗與鍵集合」之結果 | 落地(晚於 1.0.92) | TS-68;`unit-recomputeData` |
+| 重算:只有夏普值因計算法改變而不同者不列 `mismatch`,以 `sharpeStale` 標示、`nSharpeStale` 計數,寫出時為新值;策略檔檔首之 BOM 可讀(`srcHash` 仍以原始位元組計) | 落地(晚於 1.0.92) | TS-69;`unit-recomputeData` |
+
 ## 待辦與已知限制
 
 - **求解可給種子(TS-41)**:①`package.json` 之 `w-trade-solve` 下限已由主控提為 `^2.0.78`(支援 `opt.random` 之首版);未升者挑 key 不經種子(SS5～SS7、SS11 紅)。②`workers > 1` 只保證各輪之內容(依輪序),策略庫與事件之先後隨排程而變;要保證須依輪序入庫,未做(主控裁定接受,README 與帳本如實寫明)。③可重現以非時間型之停止(`maxRounds`、`maxStrategies`)為前提,`maxTimeMs`、依耗時之 `shouldStop`、`gate` 之延遲與外部 `stop()` 之時點使實際執行之輪數隨時序而異(外審指出,已寫入 README、TS-41 與 JSDoc)。④種子對應之序列屬 wsemi `pseudoRandom` 之實作,其升版若改變序列,同一種子之結果隨之改變;依賴種子之前提之測試(`unit-basis`〈兩個求解器交錯〉之 `seedTwo`、`unit-solveSeed` 之各案)失敗時訊息指明須更換種子。⑤`round` 鍵只在給了種子時出現、與 `oml.random` 互斥即拒、只有一個候選時不取值、`chkSeed`／`roundRandomOf` 只由 `src/solve/solveRound.mjs` 具名匯出——主控裁定照稿。⑥`test/tools/solveDet.mjs`(TS-28)之 `quickDetOf` 不改(夾具之序列須自身凍結,不依賴 wsemi 之序列)。⑦未給種子時組成取自 lodash `sample`(載入時已捕捉 `Math.random`),不能於測試中換掉;其不變性由 `abSolve.mjs ab` 與 `abPipeline` 之對拍守住,單元測試只釘住方向之來源。⑧未於真實數據之長時間求解實跑;驗證皆於合成數據。

@@ -171,7 +171,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         assert.strictEqual(r.ok, true)
         assert.strictEqual(r.complete, true)
         assert.deepStrictEqual(r.counts, { ok: fns.length }) //C1 全部相符
-        assert.deepStrictEqual(r.faithful, { nPass: fns.length, nMismatch: 0, mismatchFields: {}, nFitnessStale: 0 })
+        assert.deepStrictEqual(r.faithful, { nPass: fns.length, nMismatch: 0, mismatchFields: {}, nFitnessStale: 0, nSharpeStale: 0 })
         assert.strictEqual(r.nRun, fns.length)
         assert.deepStrictEqual(snapshot(fdLib), before) //C2 verify不寫檔
         assert.strictEqual(prog[prog.length - 1].i, fns.length)
@@ -688,7 +688,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             let snapA = snapshot(fd)
             let rv = await rc(base, { mode: 'verify', fdIn: fd, fdReport: path.resolve(fdTmp, 'rep-uini-diff-v') })
             assert.deepStrictEqual(rv.counts, { ok: fns.length }) //C1 忠實重放通過, 不以數字字串本身為mismatch
-            assert.deepStrictEqual(rv.faithful, { nPass: fns.length, nMismatch: 0, mismatchFields: {}, nFitnessStale: 0 })
+            assert.deepStrictEqual(rv.faithful, { nPass: fns.length, nMismatch: 0, mismatchFields: {}, nFitnessStale: 0, nSharpeStale: 0 })
             let fdOutB = path.resolve(fdTmp, 'out-uini-diff')
             let rw2 = await rc(cfgU, { mode: 'write', fdIn: fd, fdOut: fdOutB, fdReport: path.resolve(fdTmp, 'rep-uini-diff-w') })
             assert.deepStrictEqual(rw2.counts, { ok: fns.length }) //K4 與目標不同值, 依目標重算(不當作already)

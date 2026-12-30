@@ -32,9 +32,9 @@ let links = []
 let k = 0
 
 let MSG_OHLC = 'invalid cfg.fds.ohlc: must hold complete K-line files (the last buildOhlc did not finish); run buildOhlc again'
-let MSG_PARAMS = 'invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again'
+let MSG_PARAMS = 'invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)'
 let MSG_KLINE = 'invalid cfg.fds.param: must not hold a file named as a K-line file (<name>_price_<interval>.json, <name>_index_<interval>.json); remove that file and run buildCache again'
-let msgSource = (n) => `invalid cfg.fds.param: must hold factors computed from the current K-line files (${n} definitions are not); run buildParams again`
+let msgSource = (n) => `invalid cfg.fds.param: must hold factors computed from the current K-line files (${n} definitions are not); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`
 let msgBuilding = (name) => `invalid ${name}: must be a complete output of buildCache (the last run did not finish); run buildCache again`
 let msgOther = (name) => `invalid ${name}: must be the file recorded in meta/cache.json; run buildCache again`
 
@@ -169,7 +169,7 @@ describe('unit-stages(各階段之中斷與來源檢查)', function() {
         let fpMeta = (c, f) => path.resolve(c.fds.meta, f)
         let full = null //不中斷之結果(因子序列與紀錄)
         let W_META = 'invalid cfg.fds.meta: must allow writing files'
-        let W_SELF = 'invalid fdSelfData: must allow writing files' //定義之序列由w-data-trade寫出, 訊息用其參數名(既有)
+        let W_SELF = 'invalid cfg.fds.param: must allow writing files' //定義之序列由w-data-trade寫出, 其訊息之參數名已換為本套件之設定鍵名
         let IDS = [I, C, R] //標記內之次序依套件內建定義之先後
         //nth, 因子夾內第n次寫成序列檔時失敗(暫存檔不計)
         let nth = (n) => (c) => {

@@ -179,8 +179,9 @@ let openParams = (cfg) => {
  *
  * 依序：
  *   1. 因子夾內有與價格或溢價指數K線檔同名之檔者(不分大小寫)throw `invalid cfg.fds.param: must not hold a file named as a K-line file (…); remove that file and run buildCache again`(見isKlineKey)
- *   2. 有未完成標記者(前次buildParams寫到一半，新舊序列與凍結值可能混存)throw `invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again`
- *   3. useSource為true時，各定義所依據之K線檔雜湊(meta/paramsSource.json)與現有K線檔不同者(K線已換而因子仍為舊K線所算)throw `invalid cfg.fds.param: must hold factors computed from the current K-line files (<個數> definitions are not); run buildParams again`；價格K線檔不存在或不是陣列者改報該檔不合(見readOhlc)；沒有紀錄檔(先前版本所建)者與opt.series之外部序列不核對
+ *   2. 有未完成標記者(前次buildParams寫到一半，新舊序列與凍結值可能混存)throw `invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`
+ *   3. useSource為true時，各定義所依據之K線檔雜湊(meta/paramsSource.json)與現有K線檔不同者(K線已換而因子仍為舊K線所算)throw `invalid cfg.fds.param: must hold factors computed from the current K-line files (<個數> definitions are not); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`；價格K線檔不存在或不是陣列者改報該檔不合(見readOhlc)；沒有紀錄檔(先前版本所建)者與opt.series之外部序列不核對
+ * 第2、3項之定義或外部序列已不再使用者(改以opt.exclude排除，或自opt.extraDefs、opt.series移除)重跑亦不會處理到，標記與來源紀錄仍留有該項：須先清空因子夾(cfg.fds.param)再執行buildParams，其時兩者皆不沿用
  *
  * @function
  * @param {Object} cfg 輸入normalizeCfg正規化後之設定物件
@@ -195,7 +196,7 @@ let openParams = (cfg) => {
 let chkParams = (cfg, { useSource = true } = {}) => {
     chkNoKlineFile(cfg)
     if (hasMark(fpParamsMarkOf(cfg))) {
-        throw new Error('invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again')
+        throw new Error('invalid cfg.fds.param: must hold complete factor series (the last buildParams did not finish); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)')
     }
     if (!useSource) {
         return
@@ -211,7 +212,7 @@ let chkParams = (cfg, { useSource = true } = {}) => {
     }
     if (nBad > 0) {
         readOhlc(cfg) //價格K線檔本身不存在或已損壞者先報該檔不合, 不誤指為因子過期
-        throw new Error(`invalid cfg.fds.param: must hold factors computed from the current K-line files (${nBad} definitions are not); run buildParams again`)
+        throw new Error(`invalid cfg.fds.param: must hold factors computed from the current K-line files (${nBad} definitions are not); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`)
     }
 }
 

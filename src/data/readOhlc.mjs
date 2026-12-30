@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { readIfExists } from '../util/fsx.mjs'
+import { parseJsonBuf, readIfExists } from '../util/fsx.mjs'
 import { hasMark } from '../util/mark.mjs'
 import sha256Of from '../util/sha256.mjs'
 
@@ -46,7 +46,7 @@ let readKline = (cfg, key) => {
     }
     let arr = null
     try {
-        arr = JSON.parse(buf.toString('utf8').replace(/^\u{FEFF}/u, '')) //檔首之BOM移除恰一個, 同計算端所用之讀檔函數
+        arr = parseJsonBuf(buf)
     }
     catch (err) {} //不是合法之JSON
     return { arr: Array.isArray(arr) ? arr : null, hash: sha256Of(buf) }

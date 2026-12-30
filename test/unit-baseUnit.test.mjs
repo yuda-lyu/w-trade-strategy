@@ -238,8 +238,11 @@ describe('基礎單位(settings.unit)', function() {
             assert.deepStrictEqual(c.settings, { uIni: 10000, uTrade: 1, rFee: 0.0005, unit: unitT })
             assert.deepStrictEqual(normalizeCfg(c).settings, c.settings) //B1 可重入
             assert.deepStrictEqual(serializableCfg(c).settings, c.settings)
-            for (let uIni of [0, -1, NaN, Infinity, '', ' ', '10000x', '0x10', '-5', '0', true, null, {}, [], undefined]) {
+            for (let uIni of [0, -1, NaN, Infinity, '', ' ', '10000x', '0x10', '-5', '0', true, {}, []]) {
                 assert.throws(() => normalizeCfg({ ...base, settings: { uIni, unit: unitT } }), (e) => e.message === 'invalid cfg.settings.uIni: must be a positive number', String(uIni)) //V19、不含輸入值
+            }
+            for (let uIni of [null, undefined]) { //未給: 取預設
+                assert.deepStrictEqual(normalizeCfg({ ...base, settings: { uIni, unit: unitT } }).settings, { uIni: 1000, uTrade: 1, rFee: 0.0005, unit: unitT })
             }
             for (let uIni of ['10000', ' 1e4 ', '10000.0', '+10000']) {
                 let cs = normalizeCfg({ ...base, settings: { uIni, unit: unitT } })
@@ -249,7 +252,7 @@ describe('基礎單位(settings.unit)', function() {
             assert.strictEqual(normalizeCfg({ ...base, settings: { uIni: 'abc' } }).settings.uIni, 'abc') //B4 未給unit時settings原樣(不轉型、不檢測)
             assert.throws(() => normalizeCfg({ ...base, settings: { unit: { rule: ruleT, units: 0 } } }), /^Error: invalid cfg\.settings\.unit[.:]/)
             let c0 = normalizeCfg({ ...base, settings: { unit: null } })
-            assert.deepStrictEqual(c0.settings, { uIni: 1000, uTrade: 1, rFee: 0.0005, unit: null }) //B1 null原樣保留(同既有)
+            assert.deepStrictEqual(c0.settings, { uIni: 1000, uTrade: 1, rFee: 0.0005 }) //B1 值為null之欄視為未給, 不出現於回傳
             assert.strictEqual('unit' in sweepCfgOf(c0), false) //B1 null視同未給
         })
 

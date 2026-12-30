@@ -72,7 +72,7 @@ let SOLVE_OPT_KEYS = Object.freeze([
  * @param {Function} [opt.gate] 輸入每輪放行前之資源閘async ({workerId,...status}) => {}，resolve後才起該輪(含workers>0各worker之第1輪)；用於CPU/RAM超限時延後放行；閘等待中停止條件成立則不起跑；閘拋錯記入errors並照常放行；workers>0時可為函數(於主程序執行，不傳入worker)
  * @param {Function} [opt.onReady] 輸入準備完成回呼({workerId,counts,comps,engine})
  * @param {Function} [opt.onRound] 輸入每輪結束回呼({workerId,mode,comps,timeStart,timeEnd,candidates,...status})，其中elapsedMs為求解器累計耗時(status覆寫該輪耗時)；給opt.seed時另含round
- * @param {Function} [opt.onCandidate] 輸入每個達門檻候選回呼({workerId,mode,comps,keys,conds,settings,summary})；給opt.seed時另含round
+ * @param {Function} [opt.onCandidate] 輸入每個通過評估核心門檻且經重跑之候選回呼，於存檔之前呼叫({workerId,mode,comps,keys,conds,settings,summary})；給opt.seed時另含round
  * @param {Function} [opt.onProgress] 輸入每輪結束之狀態回呼(status)
  * @param {Function} [opt.onError] 輸入worker與資源閘之錯誤回呼(err)；worker錯誤之回呼本身拋錯者start()以該錯誤拒絕，資源閘錯誤之回呼本身拋錯者忽略
  * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示求解過程log，給了而非布林即throw(原本: 不為true者一律當false)
@@ -110,7 +110,7 @@ let createSolver = (cfg, opt = {}) => {
     //basis, 工作根之口徑檢查(先於建夾與任何輪次; 不一致或無標記而策略庫已有他口徑之策略即throw); 須寫標記者由runRound於首個策略存檔之前以重讀 → 比對 → 寫入(求解選項此時已經w-trade-solve檢測, 無效者不留標記)
     checkBasis(cfg, 'solve', { fdStrategies, optSolve: opt })
 
-    ensureFolder(fdStrategies, so.fdStrategies !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies')
+    ensureFolder(fdStrategies, so.fdStrategies !== null ? 'opt.fdStrategies' : 'cfg.fds.strategies', { followLink: false }) //w-trade-solve讀寫策略檔皆不收本身為連結之資料夾
 
     let st = {
         state: 'idle',

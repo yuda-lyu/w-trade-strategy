@@ -12,7 +12,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import delay from 'wsemi/src/delay.mjs'
 import { getOffsets } from 'w-dwdata-binance/src/intervals.mjs'
 import { INTERVAL_SEC_DEFAULT, rawPlanOf } from '../cfg.mjs'
-import { ensureFolder, readIfExists, MSG_READ_FOLDER } from './fsx.mjs'
+import { ensureFolder, parseJsonBuf, readIfExists, MSG_READ_FOLDER } from './fsx.mjs'
 import codeOf from './errCode.mjs'
 import { isShareErr, readRaw, replaceAtomic, newHolder, tryAcquire, isHeld, release } from './fileLock.mjs'
 import pathOptOf, { chkPathStr } from './chkPath.mjs'
@@ -196,7 +196,7 @@ let readBasis = (cfg) => {
     }
     let mk = null
     try {
-        mk = JSON.parse(raw)
+        mk = parseJsonBuf(raw)
     }
     catch (err) {
         mk = null

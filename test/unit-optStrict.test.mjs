@@ -589,7 +589,7 @@ describe('unit-optStrict(給了而無效之選項一律拒絕)', function() {
             let [fn] = fs.readdirSync(fd).sort()
             let s = JSON.parse(fs.readFileSync(path.resolve(fd, fn), 'utf8'))
             let { settings, ...noSettings } = s
-            let others = [{}, { ...s, conds: [] }, { ...s, conds: 'x' }, { ...s, conds: null }, noSettings, { ...noSettings, conds: [] }, { settings }]
+            let others = [{}, { ...s, conds: 'x' }, { ...s, conds: null }, noSettings, { ...noSettings, conds: [] }, { settings }]
             for (let [i, v] of others.entries()) {
                 fs.writeFileSync(path.resolve(fd, `00${i}.json`), JSON.stringify(v), 'utf8')
             }
@@ -597,6 +597,24 @@ describe('unit-optStrict(給了而無效之選項一律拒絕)', function() {
             assert.deepEqual(readF1Factors(fd, sc), readF1Factors(putF1((c) => c), sc))
             fs.writeFileSync(path.resolve(fd, fn), JSON.stringify({ ...s, conds: [{ ...s.conds[0], sym: '=' }] }), 'utf8')
             assert.throws(() => readF1Factors(fd, sc), { message: `invalid fdF1[${others.length}].sym: must be one of '>', '<'` })
+        })
+
+        it('條件不是恰好1個之策略(0個、2個)以固定訊息拒絕並指明第幾份(索引依列舉次序, 含略過者), 先於清空輸出夾', async function() {
+            let fdTar = path.resolve(fdTmp, 'conds_tar')
+            fs.mkdirSync(fdTar, { recursive: true })
+            fs.writeFileSync(path.resolve(fdTar, 'long_1_old.json'), '{"old":7}', 'utf8')
+            let s0 = snap(fdTar)
+            let sc = { tps: [4, 5, 6, 7, 8, 9, 10], modes: ['long', 'short'] }
+            for (let of of [() => [], (c) => [c, { ...c, sym: '<', th: 0.25 }]]) {
+                let fd = putF1((c) => c)
+                let [fn] = fs.readdirSync(fd).sort()
+                let s = JSON.parse(fs.readFileSync(path.resolve(fd, fn), 'utf8'))
+                fs.writeFileSync(path.resolve(fd, '000.json'), '{}', 'utf8') //不是策略者: 略過而仍計入索引
+                fs.writeFileSync(path.resolve(fd, fn), JSON.stringify({ ...s, conds: of(s.conds[0]) }), 'utf8')
+                assert.throws(() => readF1Factors(fd, sc), { message: 'invalid fdF1[1].conds: must have exactly one condition' })
+                assert.equal(await msgOf(() => sweepPairs(base, { fdF1: fd, fdTar, takeLimit: 1 })), 'invalid opt.fdF1[1].conds: must have exactly one condition')
+            }
+            assert.deepEqual(snap(fdTar), s0)
         })
 
         it('觸發旗標: 等於門檻者兩種符號皆不觸發(同回測之嚴格比較), 其餘依符號之方向', async function() {

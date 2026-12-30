@@ -24,7 +24,7 @@ let SCENARIOS = {
 }
 
 
-//runScenario, 執行一案: fns = { normalizeCfg, buildOhlc, buildParams, cfgOf }, fdTmp 為暫存夾(須存在), extra 為併入每次執行選項之物件(預設空); 回傳各次執行之 { nFiles, manifest(param/ 之檔名與各檔雜湊之雜湊), meta(遮蔽 at 後之 meta/params.json 之雜湊), ret(回傳值去除 meta.at 與新增欄位 nmScope、nmStat 後之雜湊) }
+//runScenario, 執行一案: fns = { normalizeCfg, buildOhlc, buildParams, cfgOf }, fdTmp 為暫存夾(須存在), extra 為併入每次執行選項之物件(預設空); 回傳各次執行之 { nFiles, manifest(param/ 之檔名與各檔雜湊之雜湊), meta(遮蔽 at 後之 meta/params.json 之雜湊), ret(回傳值去除 meta.at 與新增欄位 nmScope、nmStat、keysNotWritten 後之雜湊) }
 let runScenario = async (fns, fdTmp, id, extra = {}) => {
     let sc = SCENARIOS[id]
     let { cfg } = fns.cfgOf(fdTmp, sc.n, { root: path.resolve(fdTmp, `root_${id}`), ...sc.ov })
@@ -38,7 +38,7 @@ let runScenario = async (fns, fdTmp, id, extra = {}) => {
             files[fn] = sha(fs.readFileSync(path.resolve(c.fds.param, fn)))
         }
         let metaRaw = fs.readFileSync(path.resolve(c.fds.meta, 'params.json'), 'utf8').replace(/"at":\s*"[^"]*"/, '"at":"MASK"')
-        let { nmScope, nmStat, meta, ...rest } = r
+        let { nmScope, nmStat, keysNotWritten, meta, ...rest } = r
         let metaR = { ...meta }
         delete metaR.at
         outs.push({ nFiles: Object.keys(files).length, manifest: sha(JSON.stringify(files)), meta: sha(metaRaw), ret: sha(JSON.stringify({ ...rest, meta: metaR })) })
