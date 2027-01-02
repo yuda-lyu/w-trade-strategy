@@ -18,10 +18,11 @@
 | `rulebook_option.md` | TS-26 新增訊息之格式;TS-43 穩定度 gate 之 opt 逐鍵檢測(`opt.assm`);TS-44 其餘 opt／cfg 讀取之逐鍵檢測;TS-47 `parfor` 之參數;TS-58 給了而無效之範圍選項、巢狀設定鍵與資料列一律拒絕;TS-64 各入口先檢查全部選項才碰磁碟 | TS-26、TS-43、TS-44、TS-47、TS-58、TS-64 |
 | `rulebook_file.md` | TS-29 呼叫 wsemi 列舉函數須明給層數;TS-34 路徑內判定用 `isPathInside` 與清空資料夾不跟進目錄連結;TS-35 路徑輸入於入口檢測;TS-36 寫入與清除之失敗不靜默;TS-45 檔案系統輔助改用 wsemi 既有函數;TS-60 寫檔與刪檔經 wsemi 之 `fs*` 函數與訊息不含路徑;TS-61 先改 A 檔再改 B 檔之階段須能察覺中斷;TS-65 組成檔名之值須為單一檔名可用之字串 | TS-29、TS-34～TS-36、TS-45、TS-60、TS-61、TS-65 |
 | `rulebook_test.md` | TS-28 求解類測試之斷言須決定性;TS-42 `abPipeline --raw` 之執行當下時刻遮蔽;§4 測試清單 | TS-28、TS-42、§4 測試清單 |
+| `rulebook_versions.md` | TS-72 計算函數之輸出版本(因子、凍結值、先觸快取);TS-73 路徑於呼叫當下定案 | TS-72、TS-73 |
 
 ## 1. 套件邊界與發布面
 
-- **TS-01 邊界**:`src/` 只 import 套件內相對路徑、node 內建模組(無 `node:` 前綴)、`package.json` 之 dependencies 所列套件(以 `src/` 深層路徑:`w-data-trade/src/WDataTrade.mjs`、`w-data-trade/src/resolvePeriods.mjs`〔`chkIntervalSec`、`INTERVAL_SEC_MAX`、`INTERVAL_SEC_BASE`;TS-11〕、`w-data-tdprovide/src/WDataTdprovide.mjs`、`w-data-csv/src/WDataCsv.mjs`、`w-dwdata-binance/src/saveData.mjs`、`w-dwdata-binance/src/intervals.mjs`、`w-trade-backtest/src/*.mjs`、`w-trade-solve/src/*.mjs`)與 wsemi 帶入之 `lodash-es/<函數>.js`、`wsemi/src/<函數>.mjs`、`dayjs`;不得引用任何使用端專案之程式與資料。
+- **TS-01 邊界**:`src/` 只 import 套件內相對路徑、node 內建模組(無 `node:` 前綴)、`package.json` 之 dependencies 所列套件(以 `src/` 深層路徑:`w-data-trade/src/WDataTrade.mjs`、`w-data-trade/src/resolvePeriods.mjs`〔`chkIntervalSec`、`INTERVAL_SEC_MAX`、`INTERVAL_SEC_BASE`;TS-11〕、`w-data-trade/src/outputVersions.mjs`〔TS-72〕、`w-data-tdprovide/src/WDataTdprovide.mjs`、`w-data-csv/src/WDataCsv.mjs`、`w-dwdata-binance/src/saveData.mjs`、`w-dwdata-binance/src/intervals.mjs`、`w-trade-backtest/src/*.mjs`、`w-trade-solve/src/*.mjs`)與 wsemi 帶入之 `lodash-es/<函數>.js`、`wsemi/src/<函數>.mjs`、`dayjs`;不得引用任何使用端專案之程式與資料。
   - 盤點:`git grep -nE "from '(w-[a-z-]+|wsemi|lodash-es)'" -- src` 應為空(皆須深層路徑);`git grep -nE "from 'node:" -- src` 應為空。
   - 測試:`test/unit-package.test.mjs` ②。
 - **TS-02 發布面**:`main` 指 `dist/w-trade-strategy.umd.js`(發布流程產製),**不設 `exports`、`files`、`type`**(下游以 `w-trade-strategy/src/…`、`w-trade-strategy/test/tools/…` 深層路徑取用);不提供 `.npmignore`(npm 包＝git 版控內容);`.gitignore` 列 `node_modules`、`tmp`、`test/_tmp`、`CLAUDE*.md`,不排除 `sgud`、`src`、`dist`、`test/tools`;scripts 只有 `test` 與 `deploy`;套件根有 `.editorconfig`、`.eslintignore`、`.eslintrc.js`、`.jsdoc`、`babel.config.js`、`SECURITY.md`、`LICENSE`(MIT)、`g.mjs`、`script.txt`、`toolg/` 六支。
@@ -44,7 +45,7 @@
 
 ## 2. 設定與契約
 
-本節之 TS-10～TS-71 已分冊,所在之檔見〈分冊索引〉.
+本節之 TS-10～TS-73 已分冊,所在之檔見〈分冊索引〉.
 
 ## 3. 盤點指令與判準
 

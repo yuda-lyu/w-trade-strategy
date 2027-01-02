@@ -16,6 +16,8 @@ import { chkNoKlineFile } from '../params/paramsState.mjs'
 import sha256Of from '../util/sha256.mjs'
 import { chkWallClockBound } from '../util/wallClock.mjs'
 import { optBol, optTime } from '../util/readOpt.mjs'
+import cfgAt from '../util/cfgAt.mjs'
+import { cacheVersionsNow } from '../util/calcVersions.mjs'
 import { isMode, isTp } from './readCache.mjs'
 
 
@@ -101,7 +103,7 @@ let readCacheOpt = (cfg, opt, name = 'opt') => {
  * 建置各K線與各止盈止損組合之先觸結果快取(供單因子與雙因子普測使用)
  *
  * 以w-trade-backtest之buildKLinesTpSl建置，區間預設自cfg.timeBegin至K線最末時間(meta/ohlc.json之timeLast，即價格與溢價指數較早結束者；cfg.train涵蓋其後之價格K線者延至其中最末一根，使預設之快取恆涵蓋訓練窗)
- * 設定、K線檔內容之雜湊、快取檔內容之雜湊三者皆與前次之紀錄相同時不重建；先前版本之紀錄沒有雜湊，重建一次
+ * 設定、K線檔內容之雜湊、快取檔內容之雜湊、建快取函數之輸出版本(w-trade-backtest之outputVersions，記於紀錄之versions)四者皆與前次之紀錄相同時不重建；先前版本之紀錄沒有雜湊或versions，重建一次
  * 前次之紀錄(meta/cache.json)、快取檔或K線檔讀不到者(權限、占用、開檔數過多等)不當成沒有，於改寫紀錄與建置之前throw `can not read meta/cache.json`或`can not read a folder of the work root`(系統錯誤碼於err.code)，既有快取不變(快取檔之狀態不論有無紀錄皆先查)；紀錄之內容無法解析者照常重建(快取可由K線與設定重算而得，無凍結值)；opt.force為true時不讀紀錄與既有快取，一律重建
  * K線檔不存在或不是buildOhlc所寫者throw `invalid cfg.fds.ohlc: must hold the K-line file written by buildOhlc`，區間內沒有任何K線者throw `invalid cfg.fds.ohlc: must hold K-lines from opt.ts to opt.te`，皆先於改寫紀錄，既有快取不變
  * K線檔不是完整之輸出者(見readOhlc.mjs之chkOhlcDone)，與param夾內有與價格或溢價指數K線檔同名之檔者(讀取端以param夾優先，快取即以該檔為K線；見paramsState.mjs之chkNoKlineFile)，於讀檔與建夾之前throw
@@ -118,7 +120,7 @@ let readCacheOpt = (cfg, opt, name = 'opt') => {
  * @param {Array} [opt.tps=[4,5,6,7,8,9,10]] 輸入止盈止損百分比陣列，空陣列視為未給(候選清單)；給了而非陣列者throw `invalid opt.tps: must be an array`，各元素須為正數(數字或數字字串，且除以100後仍大於0)，否則throw(如`invalid opt.tps[0]: must be a positive number`)；重複者(含5與'5')只留第一個
  * @param {Array} [opt.modes=['long','short']] 輸入交易方向陣列，空陣列視為未給(候選清單)；給了而非陣列者throw `invalid opt.modes: must be an array`，各元素須為'long'或'short'，否則throw(如`invalid opt.modes[0]: must be one of 'long', 'short'`)
  * @param {Boolean} [opt.force=false] 輸入是否強制重建布林值；給了而非布林者throw `invalid opt.force: must be a boolean`
- * @returns {Promise} 回傳Promise，resolve為{fpCache,want,meta,hashOhlc,hashCache,at,changed}，hashOhlc與hashCache為建置所依據之K線檔與所寫快取檔之內容雜湊
+ * @returns {Promise} 回傳Promise，resolve為{fpCache,want,meta,hashOhlc,hashCache,versions,at,changed}，hashOhlc與hashCache為建置所依據之K線檔與所寫快取檔之內容雜湊，versions為建快取函數之輸出版本
  * @example
  * need test in nodejs.
  *
@@ -129,6 +131,7 @@ let buildCache = async (cfg, opt = {}) => {
 
     //選項檢核(先於建夾、讀檔與寫檔; 給了而無效即throw)
     let { ts: tsOpt, te: teOpt, tps, modes, force } = readCacheOpt(cfg, opt)
+    cfg = cfgAt(cfg) //路徑於呼叫當下定案(先於任何等待)
 
     //check, K線檔須為完整之輸出, 因子夾內不得有會被當成K線之檔
     chkOhlcDone(cfg)
@@ -164,20 +167,21 @@ let buildCache = async (cfg, opt = {}) => {
     }
 
     let want = { keyOhlc: cfg.keyOhlc, ts, te, tps, modes }
+    let versions = cacheVersionsNow()
 
     //skip
     if (!force) {
         let kind = chkFsResult(fsGetEntryKind(fpCache), MSG_READ_FOLDER) //不論有無紀錄皆先查: 讀不到者其後之寫入亦將失敗, 須於改寫紀錄之前拒絕
         let { data: prev } = readJsonState(fpMeta, 'can not read meta/cache.json') //讀不到即拋錯; 不存在或內容無法解析者為null, 重建; 重建中者(building)沒有want, 亦重建
-        if (prev && kind === 'file' && isEqual(prev.want, want) && prev.hashOhlc === hashOhlc && isestr(prev.hashCache) && prev.hashCache === hashCacheOf(fpCache)) {
+        if (prev && kind === 'file' && isEqual(prev.want, want) && isEqual(prev.versions, versions) && prev.hashOhlc === hashOhlc && isestr(prev.hashCache) && prev.hashCache === hashCacheOf(fpCache)) {
             return { ...prev, changed: false }
         }
     }
 
-    //build, 先把紀錄改寫為重建中, 快取寫成後才寫新紀錄: 其間中斷者普測據以拒絕; 不刪除紀錄, 因沒有紀錄者為先前版本之快取而放行
+    //build, 先把紀錄改寫為重建中, 快取寫成後才寫新紀錄: 其間中斷者普測據以拒絕; 不刪除紀錄, 使普測之訊息指為上次未執行至結束
     writeJson(fpMeta, { building: true, at: nowIso() }, { name: 'cfg.fds.meta' })
     let r = await buildKLinesTpSl(cfg.fds.ohlc, cfg.fds.param, fpCache, want)
-    let meta = { fpCache, want, meta: r.meta, hashOhlc, hashCache: hashCacheOf(fpCache), at: nowIso() }
+    let meta = { fpCache, want, meta: r.meta, hashOhlc, hashCache: hashCacheOf(fpCache), versions, at: nowIso() }
     writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
 
     return { ...meta, changed: true }

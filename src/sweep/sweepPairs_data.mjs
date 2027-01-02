@@ -43,7 +43,7 @@ let buildP2Data = async (cfg, sc, fdF1, opt = {}) => {
     }
     let all = [...byMode.long, ...byMode.short]
     if (all.length === 0) {
-        throw new Error(`單因子策略資料夾[${fdF1}]無策略, 請先執行sweepSingle`)
+        throw new Error(`單因子策略資料夾[${get(opt, 'fdShown', fdF1)}]無策略, 請先執行sweepSingle`)
     }
 
     let ohlc = await provideData.getTimeSeriesByTimeRange(sc.keyOhlc, sc.tr.ts, sc.tr.te)

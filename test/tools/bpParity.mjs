@@ -5,11 +5,23 @@ import { createHash } from 'crypto'
 
 //buildParams 對拍件(unit-buildParams 取用, 下游亦可取用): 對一組合成資料與選項跑 buildParams, 回傳 param/ 整夾與 meta/params.json 與回傳值之雜湊
 //  本檔不帶 .test. 中綴, 不會被 mocha 當測試檔抓取; 以參數收函數(normalizeCfg、buildOhlc、buildParams、cfgOf), 使同一流程可套到不同版本之套件
-//  meta/params.json 之時間戳 at 以固定字串取代後再取雜湊(其餘須逐位元組相同)
+//  meta/params.json 之時間戳 at 以固定字串取代、並移除快照之版本沒有之 versions 欄後再取雜湊(其餘須逐位元組相同)
 
 
 //sha, sha256 十六進位
 let sha = (buf) => createHash('sha256').update(buf).digest('hex')
+
+
+//withoutVersions, 移除meta/params.json之versions欄(凍結值所依計算函數之輸出版本, 快照之版本沒有此欄; 其內容另由unit-versions斷言)
+//  先確認該檔即為JSON.stringify(…, null, 2)之原樣, 移除後之其餘位元組方與原版寫法相同; 否則原樣回傳(其後雜湊不符而轉紅)
+let withoutVersions = (text) => {
+    let o = JSON.parse(text)
+    if (JSON.stringify(o, null, 2) !== text) {
+        return text
+    }
+    delete o.versions
+    return JSON.stringify(o, null, 2)
+}
 
 
 //SCENARIOS, 各案之設定: n 為K線根數, ov 為 cfgOf 之覆寫, runs 為同一工作根依序執行之 buildParams 選項(每次皆記錄雜湊)
@@ -37,10 +49,11 @@ let runScenario = async (fns, fdTmp, id, extra = {}) => {
         for (let fn of fs.readdirSync(c.fds.param).sort()) {
             files[fn] = sha(fs.readFileSync(path.resolve(c.fds.param, fn)))
         }
-        let metaRaw = fs.readFileSync(path.resolve(c.fds.meta, 'params.json'), 'utf8').replace(/"at":\s*"[^"]*"/, '"at":"MASK"')
+        let metaRaw = withoutVersions(fs.readFileSync(path.resolve(c.fds.meta, 'params.json'), 'utf8')).replace(/"at":\s*"[^"]*"/, '"at":"MASK"')
         let { nmScope, nmStat, keysNotWritten, meta, ...rest } = r
         let metaR = { ...meta }
         delete metaR.at
+        delete metaR.versions
         outs.push({ nFiles: Object.keys(files).length, manifest: sha(JSON.stringify(files)), meta: sha(metaRaw), ret: sha(JSON.stringify({ ...rest, meta: metaR })) })
     }
     return outs

@@ -4,6 +4,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import saveData from 'w-dwdata-binance/src/saveData.mjs'
 import { rawPlanOf } from '../cfg.mjs'
 import { writeJson, nowIso } from '../util/fsx.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 import { optBol } from '../util/readOpt.mjs'
 
 
@@ -116,10 +117,13 @@ let fetchBinance = async (cfg, opt = {}) => {
         throw new Error(`cfg.source非'binance', 外部數據請直接呼叫buildOhlc`)
     }
 
+    //路徑於呼叫當下定案(先於任何等待; 見cfgAt)
+    let { fds } = cfgAt(cfg)
+
     let common = {
         dayStart: cfg.dayStart,
         timeZone: cfg.timeZone,
-        fdData: cfg.fds.raw,
+        fdData: fds.raw,
         ...optSave,
     }
     if (cfg.aggregateFrom !== undefined && cfg.aggregateFrom !== null) {
@@ -140,7 +144,7 @@ let fetchBinance = async (cfg, opt = {}) => {
     //aggregate, 須合併時記錄取得方式與未輸出之目標根
     if (keyWant !== null) {
         let brief = (r) => (r ? { nMissing: r.aggregate.missing.length, missing: r.aggregate.missing, nSegments: r.aggregate.segments.length } : null)
-        writeJson(path.resolve(cfg.fds.meta, 'aggregate.json'), {
+        writeJson(path.resolve(fds.meta, 'aggregate.json'), {
             key: keyWant,
             base: price.aggregate.base,
             baseKey: price.aggregate.baseKey,

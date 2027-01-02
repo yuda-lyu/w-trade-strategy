@@ -31,6 +31,7 @@ let k = 0
 
 let msgCover = (name) => `invalid ${name}: must contain every K-line of the training window (cfg.train); run buildCache again`
 let msgStale = (name) => `invalid ${name}: must be built from the current K-line file; run buildCache again`
+let msgVersions = (name) => `invalid ${name}: must be built by the current calculation functions; run buildCache again`
 let msgSource = (n) => `invalid cfg.fds.param: must hold factors computed from the current K-line files (${n} definitions are not); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`
 let MSG_WINDOW = 'invalid cfg.fds.ohlc: must hold K-lines within the training window (cfg.train)'
 let MSG_OHLC = 'invalid cfg.fds.ohlc: must hold the K-line file written by buildOhlc'
@@ -300,7 +301,7 @@ describe('普測之輸入與輸出夾之完整性', function() {
             assert.deepEqual(outs[1], outs[0])
         })
 
-        it('buildCache之後K線檔改變者: 因子未重算者先擋(TS-62); 因子重算後, 用預設位置之快取(含明給同一路徑者)拒絕並指示重跑buildCache, 重跑後照常; 自訂位置、紀錄不存在或先前版本之紀錄(沒有雜湊)者不核對', async function() {
+        it('buildCache之後K線檔改變者: 因子未重算者先擋(TS-62); 因子重算後, 用預設位置之快取(含明給同一路徑者)拒絕並指示重跑buildCache, 重跑後照常; 自訂位置者不核對; 紀錄不存在或先前版本之紀錄(沒有版本)者拒絕', async function() {
             let cx = cloneOf()
             let arr = readJ(fpOhlcOf(cx))
             fs.writeFileSync(fpOhlcOf(cx), JSON.stringify(arr.map((v, i) => (i === 10 ? { ...v, Close: v.Close + 0.01 } : v))), 'utf8')
@@ -312,12 +313,12 @@ describe('普測之輸入與輸出夾之完整性', function() {
             fs.copyFileSync(fpCacheOf(cx), fpCopy)
             await okAll(cx, { fpCache: fpCopy })
             let rec = fs.readFileSync(fpRecOf(cx), 'utf8')
-            let { hashOhlc, hashCache, ...old } = JSON.parse(rec)
-            assert.ok(hashOhlc && hashCache)
-            fs.writeFileSync(fpRecOf(cx), JSON.stringify(old), 'utf8') //先前版本所建之工作根直接換成本版
-            await okAll(cx)
+            let { hashOhlc, hashCache, versions, ...old } = JSON.parse(rec)
+            assert.ok(hashOhlc && hashCache && versions)
+            fs.writeFileSync(fpRecOf(cx), JSON.stringify(old), 'utf8') //先前版本所建之工作根直接換成本版: 不知由哪一版之函數建立
+            await rejAll(cx, msgVersions('cfg.fds.cache'))
             fs.rmSync(fpRecOf(cx))
-            await okAll(cx)
+            await rejAll(cx, msgVersions('cfg.fds.cache'))
             fs.writeFileSync(fpRecOf(cx), rec, 'utf8')
             await rejAll(cx, msgStale('cfg.fds.cache'))
             await buildCache(cx)
@@ -345,8 +346,15 @@ describe('普測之輸入與輸出夾之完整性', function() {
                 fs.writeFileSync(fpOhlcOf(cx), '[]', 'utf8')
             }
             await rejAll(cx, msgSource(2)) //檔為有效之陣列而內容已換
-            fs.rmSync(path.resolve(cx.fds.meta, 'paramsSource.json'))
-            await rejAll(cx, MSG_WINDOW) //空陣列: 沒有任何K線(沒有依據紀錄者不核對)
+            let fpSrc = path.resolve(cx.fds.meta, 'paramsSource.json')
+            let src = readJ(fpSrc)
+            for (let d of Object.values(src.defs)) {
+                if (d.cointpe === 'price') {
+                    d.hash = sha256Of(fs.readFileSync(fpOhlcOf(cx))) //來源紀錄改記現有之價格檔, 使因子之核對通過
+                }
+            }
+            fs.writeFileSync(fpSrc, JSON.stringify(src), 'utf8')
+            await rejAll(cx, MSG_WINDOW) //空陣列: 沒有任何K線
         })
 
         it('所用之因子於訓練窗內皆沒有值者拒絕, 既有策略不變; 只有部分因子沒有值者照常', async function() {

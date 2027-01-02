@@ -1,5 +1,6 @@
 import isestr from 'wsemi/src/isestr.mjs'
 import isFileName from 'wsemi/src/isFileName.mjs'
+import foldFileName from 'wsemi/src/foldFileName.mjs'
 
 
 /**
@@ -42,14 +43,6 @@ let isKeyName = (v) => isestr(v) && isFileName(v, { platform: 'win32', win32Stri
 let isSeriesKey = (key) => isKeyName(key) && `${key}.json`.length <= FILE_NAME_MAX
 
 
-//foldName, 檔名之大小寫折疊(同w-data-trade判定輸出檔名是否重複之規則): 逐字元轉小寫, 轉後長度改變者(如'İ')保留原字元
-//  不轉大寫: 'ᾳ'等轉大寫為兩個字元者與其大寫會漏判; 不可整串轉小寫: 'Σ'於字尾轉為'ς'而其餘位置轉為'σ', 結果依位置而異
-let foldName = (s) => Array.from(s, (c) => {
-    let u = c.toLowerCase()
-    return u.length === c.length ? u : c
-}).join('')
-
-
 /**
  * 判斷兩組序列鍵之間是否有只差大小寫者(完全相同者不算)；於檔名不分大小寫之檔案系統，兩者為同一檔而後寫者覆蓋先寫者
  *
@@ -66,10 +59,10 @@ let foldName = (s) => Array.from(s, (c) => {
 let hasCaseClash = (as, bs) => {
     let kp = new Map()
     for (let b of bs) {
-        let k = foldName(b)
+        let k = foldFileName(b)
         kp.set(k, [...(kp.get(k) ?? []), b])
     }
-    return as.some((a) => (kp.get(foldName(a)) ?? []).some((b) => b !== a))
+    return as.some((a) => (kp.get(foldFileName(a)) ?? []).some((b) => b !== a))
 }
 
 

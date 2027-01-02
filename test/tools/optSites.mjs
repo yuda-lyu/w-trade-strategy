@@ -67,7 +67,7 @@ let KEEP = [
 /* eslint-disable no-template-curly-in-string -- 各列為原始碼片段, 含模板字串之原文 */
 let REST = {
     'cache/buildCache.mjs': [
-        'if(prev&&kind===\'file\'&&isEqual(prev.want,want)&&prev.hashOhlc===hashOhlc&&isestr(prev.hashCache)&&prev.hashCache===hashCacheOf(fpCache)){',
+        'if(prev&&kind===\'file\'&&isEqual(prev.want,want)&&isEqual(prev.versions,versions)&&prev.hashOhlc===hashOhlc&&isestr(prev.hashCache)&&prev.hashCache===hashCacheOf(fpCache)){',
     ],
     'cfg.mjs': [
         'if(isPlainObj(unit)){//非一般物件者由toNumericUnit拒絕',
@@ -96,6 +96,7 @@ let REST = {
     ],
     'params/buildParams.mjs': [
         'if(iseobj(calcs)){',
+        'kp[method]=method===\'orig\'?async(arr,key,opt2={})=>fun(arr,key,opt2):fun',
         'optMethod:iseobj(optMethod)?{...optMethod}:null,',
         'if(isenum(v[k])){',
         'if(given===\'all\'){',
@@ -112,7 +113,11 @@ let REST = {
         'letmethods=map(def.methods,(m)=>({...m,deals:filter(m.deals,(d)=>d.legacy!==true||haskey(nmHad,nmKeyOf(def,m.method,d.keyIn,d.keyOut)))}))',
         'if(def.cointpe!==\'index\'){',
         'if(!iseobj(m.optMethod)){',
+        'if(def.cointpe!==\'index\'||!iseobj(m.optMethod)){',
+        'if(isCurrentData(rec,versionNamesOf(m,isCalib))){',
+        'if(got.has(nk)&&isEqual(got.get(nk).nm,meta.nm[nk])){',
         'optMethodRef:iseobj(mRef.optMethod)?omitIv(mRef.optMethod):{},',
+        'letarrSrc=def.cointpe===\'index\'?arrI:arrP',
         'letarrSrc=def.cointpe===\'index\'?arrI:arrP',
         'optMethod:withIv(iseobj(om)?om:(iseobj(m.optMethod)?m.optMethod:{})),',
         'letnmMi=nmStat===\'medianIqr\'?nmMedianIqrOf(r):null',
@@ -129,6 +134,7 @@ let REST = {
     ],
     'params/paramsState.mjs': [
         'if(state===\'none\'){',
+        'had=keysNotIn(keysStart,[...series,...(isIds(metaOld.seriesKeys)?metaOld.seriesKeys:[])])',
         'if(state===\'none\'){',
     ],
     'recompute/pathRelation.mjs': [
@@ -142,7 +148,6 @@ let REST = {
         'if(kind===\'none\'){',
     ],
     'recompute/recomputeStrategies.mjs': [
-        'if(name===\'w-trade-strategy\'){',
         'letnSharpeStale=es.filter((e)=>e.sharpeStale===true).length',
         'if(mode!==\'verify\'){',
         'letstopOnError=mode===\'write\'?true:vStop===true',
@@ -197,8 +202,9 @@ let REST = {
         'if(!isestr(timeEnd)){',
         'if(prep.engine===\'fast\'){',
         'if(isobj(get(cfg,\'settings.unit\',null))){',
-        'if(isobj(get(prep,\'provideData\',null))&&get(prep,\'fdsData.ohlc\',null)===cfg.fds.ohlc&&get(prep,\'fdsData.param\',null)===cfg.fds.param){',
+        'if(isobj(get(prep,\'provideData\',null))&&get(prep,\'fdsData.ohlc\',null)===cfgGiven.fds.ohlc&&get(prep,\'fdsData.param\',null)===cfgGiven.fds.param&&isSameDirs){',
         'returnisfun(f)?awaitf(ks):ks',
+        'letdirs=isobj(get(prep,\'provideData\',null))?dirsOfProvider.get(prep.provideData):undefined',
     ],
     'recompute/strategyKeys.mjs': [
         'letkeys=Array.isArray(conds)?conds.map((v)=>get(v,\'key\',null)):[]',
@@ -226,6 +232,7 @@ let REST = {
     'sweep/sweepPairs_data.mjs': [
         'letlimit=get(opt,\'limit\',0)',
         'letname=get(opt,\'name\',\'fdF1\')',
+        'thrownewError(`單因子策略資料夾[${get(opt,\'fdShown\',fdF1)}]無策略,請先執行sweepSingle`)',
         'if(isnum(rr.param)){',
     ],
     'sweep/sweepSingle.mjs': [
@@ -247,11 +254,13 @@ let REST = {
         'if(stage===\'ohlc\'){',
         'returnisDefaultBasis(want,true)?null:markerOf(want)',
     ],
+    'util/cfgAt.mjs': [
+        'if(cfg===null||typeofcfg!==\'object\'){',
+        'if(typeofcfg.root===\'string\'){',
+        'if(cfg.fds!==null&&typeofcfg.fds===\'object\'){',
+    ],
     'util/chkPath.mjs': [
         'letpathOptOf=(v,name,kind=\'folder\')=>(v===undefined||v===null||v===\'\'?null:chkPathStr(v,name,kind))',
-    ],
-    'util/errCode.mjs': [
-        'returntypeofcode===\'string\'&&code!==\'\'?code:\'unknown\'',
     ],
     'util/fileLock.mjs': [
         'if(Number.isFinite(h)){',
@@ -277,6 +286,7 @@ let REST = {
         'if(r.error&&!isReady(fd)){//他行程同時建立而本次回錯者,資料夾已存在即達成目的',
         'letname=get(opt,\'name\',\'file\')',
         'c=JSON.stringify(obj,null,opt.format!==false?2:0)',
+        'if(r.state===\'corrupt\'){//讀得到而內容不是合法之JSON',
         'if(!isFolderOrLink(fd)){',
         'if(isEmptyArrayJson(fp)){',
         'if(!isFolderOrLink(fd)){',
@@ -288,7 +298,10 @@ let REST = {
         'letvCb=rd.read(\'cb\')',
         'letcb=typeofvCb===\'function\'?vCb:null',
         'letreturnResult=rd.read(\'returnResult\')===true',
-        'leterr=m&&typeofm.err===\'string\'?m.err:undefined',
+        'leterr=typeofm.err===\'string\'?m.err:undefined',
+    ],
+    'util/pkgVersion.mjs': [
+        'returnisestr(v)?v:null',
     ],
     'util/wallClock.mjs': [
         'if(!istime(t)){',

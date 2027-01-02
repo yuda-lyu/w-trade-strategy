@@ -104,23 +104,20 @@ let optTime = (rd, key) => rd.strict(key, null, istime, `a time string 'YYYY-MM-
  * // => [["x"],[],null]
  *
  */
-let optStrs = (rd, key) => {
-    let vs = rd.strict(key, null, (v) => Array.isArray(v) && Array.from(v).every((x) => isestr(x)), 'an array of non-empty strings')
-    return vs === null ? null : Array.from(vs)
-}
+let optStrs = (rd, key) => rd.strictArr(key, null, { check: isestr }, 'an array of non-empty strings')
 
 
 /**
  * 取巢狀設定物件之讀取函數，含不認得之鍵者拒絕
  *
- * 用於打錯鍵名即悄悄改用預設之設定(cfg.settings、cfg.train、cfg.fds等)，與cfg頂層同一作法；訊息只列可用之鍵，不列傳入之鍵名
+ * 用於打錯鍵名即悄悄改用預設之設定(cfg.settings、cfg.train、cfg.fds等)，與cfg頂層同一作法；訊息列可用之鍵，傳入之鍵名只在為識別字形式時由wsemi附於末尾` (unknown key: …)`
  * 讀取函數之rejectUnknown一律放行其自用之debug與funLog，此二鍵於巢狀設定沒有意義(放行者會隨設定落地)，故另行拒絕(keys已列者除外)
  *
  * @function
  * @param {Object} obj 輸入巢狀設定物件；undefined與null為未給
  * @param {String} name 輸入訊息所用之名稱(程式常數)，例如'cfg.settings'
  * @param {Array} keys 輸入可用之鍵名陣列
- * @returns {Function} 回傳getOptReader之讀取函數；obj給了而不是一般物件者throw `invalid <名稱>: must be a readable object`，含不認得之鍵者throw `invalid <名稱>: must only have keys <可用之鍵>`
+ * @returns {Function} 回傳getOptReader之讀取函數；obj給了而不是一般物件者throw `invalid <名稱>: must be a readable object`，含不認得之鍵者throw `invalid <名稱>: must only have keys <可用之鍵>`(傳入之鍵名為識別字形式者後接` (unknown key: <鍵名>)`)
  * @example
  *
  * let rd = readerOfNested({ long: '2026-01-01T00:00:00' }, 'cfg.train.timeEndByMode', ['long', 'short'])

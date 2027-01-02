@@ -10,6 +10,7 @@ import isobj from 'wsemi/src/isobj.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import pseudoRandom from 'wsemi/src/pseudoRandom.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import dataProvide from 'w-data-tdprovide/src/WDataTdprovide.mjs'
 import estimFinder from 'w-trade-solve/src/estimFinder.mjs'
 import runStrategy from 'w-trade-backtest/src/runStrategy.mjs'
@@ -21,6 +22,7 @@ import { optBol, optFun, optObj, optPath } from '../util/readOpt.mjs'
 import { barTimeOf } from '../cfg.mjs'
 import { chkOhlcDone } from '../data/readOhlc.mjs'
 import { chkParams } from '../params/paramsState.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 import { basisPendingOf, commitBasis } from '../util/basis.mjs'
 
 
@@ -149,6 +151,10 @@ let allowedComps = (counts, compsList) => {
 let keysOfProvider = new WeakMap()
 
 
+//dirsOfProvider, 序列提供者 → 建立時定為絕對之K線與因子資料夾(runRound之cfg於呼叫當下另行定案, 二者不同者不共用該提供者)
+let dirsOfProvider = new WeakMap()
+
+
 /**
  * 準備求解環境(每個程序/worker一次): 剔除訓練期內無數據之因子、分類與過濾因子key、決定可用之指標組成、建立評估核心
  *
@@ -176,7 +182,10 @@ let prepareSolve = async (cfg, opt = {}) => {
     }
 
     //fdStrategies
-    let fdStrategies = so.fdStrategies !== null ? path.resolve(so.fdStrategies) : cfg.fds.strategies
+    let fdStrategiesGiven = so.fdStrategies !== null ? path.resolve(so.fdStrategies) : cfg.fds.strategies
+    let cfgGiven = cfg
+    cfg = cfgAt(cfgGiven) //路徑於呼叫當下定案(先於任何等待; 回傳之路徑仍為呼叫端所給者)
+    let fdStrategies = fsGetAbsPath(fdStrategiesGiven)
 
     //ott, 時間函數(cfg.timeZone無效即拋, 先於建夾與讀檔)
     let ott = makeOtt(cfg.timeZone)
@@ -192,6 +201,7 @@ let prepareSolve = async (cfg, opt = {}) => {
     let provideData = dataProvide(cfg.fds.ohlc, cfg.fds.param)
     let keysAll = provideData.getKeysParam()
     keysOfProvider.set(provideData, new Set(keysAll))
+    dirsOfProvider.set(provideData, { ohlc: cfg.fds.ohlc, param: cfg.fds.param })
     let tEnds = [cfg.train.timeEnd, ...Object.values(get(cfg.train, 'timeEndByMode', {}))]
     let tEndMin = tEnds.sort()[0]
     let keysNoData = []
@@ -244,9 +254,9 @@ let prepareSolve = async (cfg, opt = {}) => {
         fnIndex,
         fnVolumn,
         fast,
-        fdStrategies,
+        fdStrategies: fdStrategiesGiven,
         provideData, //序列提供者(各輪共用, 見runRound)
-        fdsData: { ohlc: cfg.fds.ohlc, param: cfg.fds.param }, //建立provideData時之序列資料夾
+        fdsData: { ohlc: cfgGiven.fds.ohlc, param: cfgGiven.fds.param }, //建立provideData時之序列資料夾(呼叫端所給之字串)
     }
 }
 
@@ -620,6 +630,11 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
     //so, 求解選項(給了而無效即拋錯; opt.oml不得含非演算法設定之鍵, 攤平會覆寫轉傳之口徑、範圍與回呼; createSolver與prepareSolve已先檢查, 直接呼叫者亦同), 先於任何取值
     let so = readSolveOpt(opt)
 
+    //路徑於呼叫當下定案(先於任何等待)
+    let cfgGiven = cfg
+    cfg = cfgAt(cfgGiven)
+    let fdStrategies = fsGetAbsPath(prep.fdStrategies)
+
     //random, 本輪之產生函數(createSolver給opt.seed時由種子與輪序導出, 直接呼叫者可自給); 未給為null(同既有)
     let random = so.random
 
@@ -712,7 +727,9 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
     }
 
     //provideData, 序列提供者: prepareSolve以cfg.fds建立者各輪共用(序列檔於本程序只讀一次, 各時間窗只篩一次; 每輪仍由w-trade-solve各取一個序列查詢函數); prep未含或資料夾不同者不傳(同既有, 由w-trade-solve以cfg.fds自建)
-    if (isobj(get(prep, 'provideData', null)) && get(prep, 'fdsData.ohlc', null) === cfg.fds.ohlc && get(prep, 'fdsData.param', null) === cfg.fds.param) {
+    let dirs = isobj(get(prep, 'provideData', null)) ? dirsOfProvider.get(prep.provideData) : undefined
+    let isSameDirs = dirs === undefined || (dirs.ohlc === cfg.fds.ohlc && dirs.param === cfg.fds.param) //呼叫端自建之prep沒有紀錄, 只比字串(同既有)
+    if (isobj(get(prep, 'provideData', null)) && get(prep, 'fdsData.ohlc', null) === cfgGiven.fds.ohlc && get(prep, 'fdsData.param', null) === cfgGiven.fds.param && isSameDirs) {
         o.provideData = prep.provideData
 
         //known, 共用時各類因子key只留準備期已列舉者(w-trade-solve之estimPicks每輪另列舉資料夾, 中途新增之因子檔不在共用提供者之序列內); 檔案未增者清單與原樣相同
@@ -728,7 +745,7 @@ let runRound = async (cfg, opt, prep, hooks = {}) => {
         }
     }
 
-    await estimFinder(prep.ott, cfg.name, cfg.symbol, cfg.interval, cfg.fds.ohlc, cfg.fds.param, prep.fdStrategies, o)
+    await estimFinder(prep.ott, cfg.name, cfg.symbol, cfg.interval, cfg.fds.ohlc, cfg.fds.param, fdStrategies, o)
 
     return { mode, comps, timeStart, timeEnd, candidates, elapsedMs: Date.now() - t0 }
 }

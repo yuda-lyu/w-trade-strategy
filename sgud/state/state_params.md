@@ -33,7 +33,7 @@
 - **無值之期不留序列檔(TS-33;使用端排程第 703 項已處置)**:`dist/` 重編發布後生效;舊版建立而含 `[]` 檔之工作根,升版後重跑一次 `buildParams` 即清除。下游 `w-data-tdprovide` 仍拒收空陣列(未改,本套件不產出)。
 - **方向改變法(TS-27)之發布前提**:`src/params/buildParams.mjs` 之 `buildKp` 呼叫 `wdt.calcDirChange`;`package.json` 之 `w-data-trade` 下限為 `^1.0.58`(首個含 `calcDirChange` 之版本;低於該版時,內建目錄之 `price_ohlc_dirchange` 於 `buildParams` 呼叫 `calcDirChange` 即失敗)。門檻標籤 `${門檻}pct` 不是時間跨度:`w-data-trade` ≥ 1.0.58 之 `periodInfo` 對之回 `{ bars: 0, spanSec: 0 }`(同 `none`),下游以 `periodInfo` 反推根數之通用程式須自行區分(門檻標籤於任何週期同名,不隨每根時長換算)。給 `opt.only` 者之 `dropped`(回傳與 `meta/params.json`)多一項 `price_ohlc_dirchange`(依設計;既有序列與策略不變)。
 - w-data-trade 之週期處理自 1.0.50 起為根數為本(`opt.barsPerDay` 移除;`opt.intervalSec` 給了而無效即拒,不退回預設):`package.json` 最低版 ^1.0.50;本套件以 `cfg.intervalSec` 於每次 calc 呼叫注入(`dataCalibrate` 之 `optMethodInit` 不含 `intervalSec`)。非 4hr 之因子鍵與值改變,以舊版建立之因子庫須重建;根數為本下最長期別約需 360 根暖機,資料起點(`timeBegin`)宜早於訓練起點至少 360 根(README〈限制與注意〉;不強制)。
-- **因子所依據之 K 線之核對(TS-62)不及者**:先前版本所建而沒有紀錄者、外部序列、重算;已自定義清單移除之定義若留有舊序列檔且曾有紀錄者,K 線改變後計入不符之個數,須清空 `param/` 後全部重算.
-- **升級計算用之相依套件後,舊有之因子、凍結之 nm 與先觸快取仍視為有效(未處理)**:紀錄只含 K 線檔與快取檔之雜湊,不含套件版本;`w-data-trade` 晚於 1.0.114 之版本改變部分輸出(資金流量指標系列;價格不變而沒有成交之時段另含布林通道、渦流、平均每筆成交量之倍數),升版後須以 `recalibrate: true` 與 `buildCache` 之 `force: true` 全部重建(README〈Breaking changes〉;加記版本之作法與代價見 `../rule/rulebook_params.md`).
+- **因子所依據之 K 線之核對(TS-62)不及者**:先前版本所建而沒有紀錄者、外部序列、重算(此三者仍受版本核對,TS-72);已自定義清單移除之定義若留有舊序列檔且曾有紀錄者,K 線改變後計入不符之個數,須清空 `param/` 後全部重算.
+- **計算函數之輸出版本記於工作根(晚於 1.0.93;TS-72)**:因子、凍結之 nm 與校正之 `optMethod`、先觸快取皆記版本,不同或沒有紀錄即拒絕或重建,凍結之 nm 值不同者整次拒絕.不記版本:`opt.calcs` 自訂函數、定義自帶之 `nm`、外部序列;策略庫(`strategiesP1`／`P2`／`strategies`)與重算續跑紀錄不記因子版本(見報告之盤點;回饋).
 - **以 `recalibrate: true` 併 `only` 重算者**:`meta/params.json` 只留該次處理之定義之 nm,其他定義之序列檔仍在(既有行為;回饋 #78).
 - **nm 期間之凍結(TS-59)之限制**:1.0.89 以前以 `nmPeriod: 'all'` 建立、其後曾以未給 `nmPeriod` 再執行者,`meta/params.json` 之期間已被改寫為訓練期,無從由檔案分辨;須以 `recalibrate: true` 並明給 `nmPeriod` 重建(README 已載).

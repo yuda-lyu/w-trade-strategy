@@ -1,5 +1,6 @@
 import path from 'path'
 import get from 'lodash-es/get.js'
+import isEqual from 'lodash-es/isEqual.js'
 import map from 'lodash-es/map.js'
 import round from 'lodash-es/round.js'
 import cdbl from 'wsemi/src/cdbl.mjs'
@@ -11,6 +12,7 @@ import isenum from 'wsemi/src/isenum.mjs'
 import isnum from 'wsemi/src/isnum.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import { makeOtt } from '../util/ott.mjs'
+import { cacheVersionsNow } from '../util/calcVersions.mjs'
 import { readJsonState } from '../util/fsx.mjs'
 import { optBol, optFun, optObj, optPath } from '../util/readOpt.mjs'
 import { readOhlc, chkOhlcDone } from '../data/readOhlc.mjs'
@@ -54,7 +56,7 @@ let assmDefaultOf = (barsPerDay) => ({
 
 //readNums, 讀取選項之數值陣列: undefined、null與空陣列為未給, 回傳def; 給了須為陣列且各元素皆通過isValid(陣列之空洞與null為無效元素), 否則throw固定訊息, 不改用預設; 數字字串轉為數值
 let readNums = (rd, key, isValid, desc, def) => {
-    let vs = rd.strict(key, [], (v) => Array.isArray(v) && Array.from(v).every((x) => isValid(x)), desc)
+    let vs = rd.strictArr(key, [], { check: (x) => !!isValid(x) }, desc) //回傳檢測當下所取之副本, 每個元素只讀一次
     return vs.length > 0 ? map(vs, cdbl) : def
 }
 
@@ -312,7 +314,7 @@ let errAllFailed = (name, reason) => new Error(`can not run ${name}: every job f
  *
  * 依序：
  *   1. 讀取價格K線檔(見readOhlc)；訓練窗內沒有任何K線者throw `invalid cfg.fds.ohlc: must hold K-lines within the training window (cfg.train)`
- *   2. 用buildCache之預設位置者(以實體位置判定，含大小寫不同與經目錄連結之別名)，核對meta/cache.json：紀錄為重建中(前次buildCache未執行至結束)者throw `invalid <名稱>: must be a complete output of buildCache (the last run did not finish); run buildCache again`；所記之K線檔雜湊與現有者不同(建快取之後K線檔已改變)者throw `invalid <名稱>: must be built from the current K-line file; run buildCache again`；所記之快取檔雜湊與所讀之快取檔(同一份位元組)不同者throw `invalid <名稱>: must be the file recorded in meta/cache.json; run buildCache again`；內容無法解析或不是物件者throw `invalid meta/cache.json: must be the file buildCache wrote, or not exist; run buildCache again`；讀不到者throw `can not read meta/cache.json`(系統錯誤碼於err.code)。不核對者只有二種：沒有紀錄檔，與先前版本之紀錄(沒有雜湊)；自訂位置者沒有紀錄，亦不核對
+ *   2. 用buildCache之預設位置者(以實體位置判定，含大小寫不同與經目錄連結之別名)，核對meta/cache.json：紀錄為重建中(前次buildCache未執行至結束)者throw `invalid <名稱>: must be a complete output of buildCache (the last run did not finish); run buildCache again`；沒有紀錄檔，或所記之versions與現行建快取函數之輸出版本不同(含先前版本之紀錄沒有versions)者throw `invalid <名稱>: must be built by the current calculation functions; run buildCache again`；所記之K線檔雜湊與現有者不同(建快取之後K線檔已改變)者throw `invalid <名稱>: must be built from the current K-line file; run buildCache again`；所記之快取檔雜湊與所讀之快取檔(同一份位元組)不同者throw `invalid <名稱>: must be the file recorded in meta/cache.json; run buildCache again`；內容無法解析或不是物件者throw `invalid meta/cache.json: must be the file buildCache wrote, or not exist; run buildCache again`；讀不到者throw `can not read meta/cache.json`(系統錯誤碼於err.code)。自訂位置(opt.fpCache)者沒有紀錄，不核對
  *   3. 訓練窗內有任一根不在快取者throw `invalid <名稱>: must contain every K-line of the training window (cfg.train); run buildCache again`
  * 名稱為所用之來源(cfg.fds.cache或opt.fpCache)
  *
@@ -339,11 +341,13 @@ let chkSweepCache = (cfg, { sc, nameCache, times }) => {
         if (get(data, 'building') === true) {
             throw new Error(`invalid ${nameCache}: must be a complete output of buildCache (the last run did not finish); run buildCache again`)
         }
-        let isOther = (h, now) => isestr(h) && h !== now //先前版本之紀錄沒有雜湊, 不核對
-        if (isOther(get(data, 'hashOhlc', null), ohlc.hash)) {
+        if (!isEqual(get(data, 'versions', null), cacheVersionsNow())) { //沒有紀錄檔者亦同: 無從得知由哪一版之函數建立
+            throw new Error(`invalid ${nameCache}: must be built by the current calculation functions; run buildCache again`)
+        }
+        if (get(data, 'hashOhlc', null) !== ohlc.hash) {
             throw new Error(`invalid ${nameCache}: must be built from the current K-line file; run buildCache again`)
         }
-        if (isOther(get(data, 'hashCache', null), sc.hashCache)) {
+        if (get(data, 'hashCache', null) !== sc.hashCache) {
             throw new Error(`invalid ${nameCache}: must be the file recorded in meta/cache.json; run buildCache again`)
         }
     }

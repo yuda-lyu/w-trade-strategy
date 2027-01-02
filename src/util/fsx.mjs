@@ -80,11 +80,8 @@ let readIfExists = (fun, def, opt = {}) => {
 let parseJsonBuf = (buf) => JSON.parse(buf.toString('utf8').replace(/^\u{FEFF}/u, ''))
 
 
-//isLinkToFolder, 是否為指向既存資料夾之連結; 實體資料夾、檔案、懸空連結與狀態讀不到者皆為否
-let isLinkToFolder = (fd) => fsGetEntryKind(fd).success === 'link' && fsIsFolder(fd, { followLink: true })
-
-//isFolderOrLink, 是否為實體資料夾或指向既存資料夾之連結(因子、快取等夾可為連結, 見ensureFolder)
-let isFolderOrLink = (fd) => fsIsFolder(fd) || isLinkToFolder(fd)
+//isFolderOrLink, 是否為實體資料夾或指向既存資料夾之連結(因子、快取等夾可為連結, 見ensureFolder); 檔案、懸空連結與狀態讀不到者皆為否
+let isFolderOrLink = (fd) => fsIsFolder(fd, { followLink: true })
 
 
 /**
@@ -156,7 +153,7 @@ let readJsonState = (fp, msg) => {
         if (!r.error) {
             return { state: 'ok', data: r.success }
         }
-        if (r.error instanceof SyntaxError) { //讀得到而內容不是合法之JSON
+        if (r.state === 'corrupt') { //讀得到而內容不是合法之JSON
             return { state: 'bad', data: null }
         }
         throw r.error

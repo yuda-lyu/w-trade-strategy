@@ -2,6 +2,7 @@ import path from 'path'
 import map from 'lodash-es/map.js'
 import isearr from 'wsemi/src/isearr.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import genStrategyFileName from 'w-trade-solve/src/genStrategyFileName.mjs'
 import parfor from '../util/parfor.mjs'
 import { readSweepOpt, readSweepBase, errAllFailed, chkInputs, chkSweepCache } from './common.mjs'
@@ -9,6 +10,7 @@ import { chkTar, chkSingleComplete, makeRunTar } from './sweepTar.mjs'
 import buildP2Data from './sweepPairs_data.mjs'
 import dedupStrategies from './dedupStrategies.mjs'
 import { writeJson } from '../util/fsx.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 
 
 /**
@@ -48,13 +50,17 @@ let sweepPairs = async (cfg, opt = {}) => {
 
     //選項檢核(先於任何讀檔與寫檔; 給了而無效即throw)
     let so = readSweepOpt(cfg, opt, 'sweepPairs')
-    let { fdF1, nameF1, fdTar, nameTar, numTradeFinMin, eqYrMin, limit, takeLimit, dedupOverlap, useAssm, cleanFdOut, onProgress } = so
+    let cfgGiven = cfg
+    cfg = cfgAt(cfgGiven) //路徑於呼叫當下定案(先於任何等待; 訊息與回傳之路徑仍為呼叫端所給者)
+    let { fdF1: fdF1Given, nameF1, fdTar: fdTarGiven, nameTar, numTradeFinMin, eqYrMin, limit, takeLimit, dedupOverlap, useAssm, cleanFdOut, onProgress } = so
+    let fdF1 = fsGetAbsPath(fdF1Given)
+    let fdTar = fsGetAbsPath(fdTarGiven)
 
     //check, 輸出夾不得與本次所讀之資料夾重疊(清空即刪掉自己之來源)
     chkTar(cfg, fdTar, nameTar, [{ path: fdF1, name: nameF1 }, { path: so.fpCache, name: so.nameCache, isFile: true }])
 
     if (!fsIsFolder(fdF1)) {
-        throw new Error(`單因子策略資料夾[${fdF1}]不存在, 請先執行sweepSingle`)
+        throw new Error(`單因子策略資料夾[${fdF1Given}]不存在, 請先執行sweepSingle`)
     }
 
     //runTar, 持有輸出夾之鎖而執行(見下); 建立時即檢查工作根之口徑(先於任何寫檔; 輸入之單因子策略夾亦屬工作根之產物)
@@ -73,7 +79,7 @@ let sweepPairs = async (cfg, opt = {}) => {
         //1) precompute, 讀畢再查一次標記: 讀取期間他行程開始清空單因子策略夾者, 所讀(或讀取失敗)皆不可用
         let p2data = null
         try {
-            p2data = await buildP2Data(cfg, sc, fdF1, { limit, name: nameF1 })
+            p2data = await buildP2Data(cfg, sc, fdF1, { limit, name: nameF1, fdShown: fdF1Given })
         }
         finally {
             chkSingleComplete(fdF1, nameF1)
@@ -149,7 +155,7 @@ let sweepPairs = async (cfg, opt = {}) => {
             }
         }
 
-        return { nJobs: jobs.length, nOut, nDrop, fdTar, elapsedMs: Date.now() - t0 }
+        return { nJobs: jobs.length, nOut, nDrop, fdTar: fdTarGiven, elapsedMs: Date.now() - t0 }
     })
 }
 

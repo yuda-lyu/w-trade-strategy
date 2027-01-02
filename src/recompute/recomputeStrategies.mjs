@@ -1,6 +1,5 @@
 import fs from 'fs'
 import path from 'path'
-import { fileURLToPath } from 'url'
 import get from 'lodash-es/get.js'
 import isEqual from 'lodash-es/isEqual.js'
 import cdbl from 'wsemi/src/cdbl.mjs'
@@ -9,18 +8,21 @@ import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import fsAppendLine from 'wsemi/src/fsAppendLine.mjs'
-import fsCreateFile from 'wsemi/src/fsCreateFile.mjs'
-import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
+import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import fsWriteTextAtomic from 'wsemi/src/fsWriteTextAtomic.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import parfor from '../util/parfor.mjs'
 import codeOf from '../util/errCode.mjs'
+import errTextOf from '../util/errText.mjs'
+import pkgVersionOf from '../util/pkgVersion.mjs'
 import sha256Of from '../util/sha256.mjs'
 import { normalizeUnit, barTimeOf } from '../cfg.mjs'
 import { ensureFolder, parseJsonBuf, readIfExists, removeFile, writeJson } from '../util/fsx.mjs'
 import { optBol, optFun, optPath } from '../util/readOpt.mjs'
 import { chkOhlcDone } from '../data/readOhlc.mjs'
 import { chkParams } from '../params/paramsState.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 import relationOf from './pathRelation.mjs'
 import strategyKeysOf from './strategyKeys.mjs'
 import { acquireRecomputeLock, releaseRecomputeLock } from './recomputeLock.mjs'
@@ -81,33 +83,8 @@ let chkOut = (r) => {
     }
 }
 
-//renameRetry, 以wsemi之fsRenameFileSafe改名覆蓋(Windows上目標被他行程短暫開啟時重試至多5次, 第n次重試前等50*n毫秒; 目標為資料夾或連結者立即拒絕, 不重試)
-//  失敗以固定訊息拋出(只帶錯誤碼, 不帶路徑與原生訊息; 原本拋原生錯誤, 重試間隔為100*n毫秒, 目標為資料夾時亦重試至用盡)
-let renameRetry = (from, to) => {
-    chkOut(fsRenameFileSafe(from, to, { overwrite: true, retries: 5 }))
-}
-
-//pkgVersionOf, 套件版本(自本套件之位置向上找node_modules; 本套件自身之版本讀套件根之package.json), 找不到時為null
-let FD_SELF = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-let pkgVersionOf = (name) => {
-    try {
-        if (name === 'w-trade-strategy') {
-            return JSON.parse(fs.readFileSync(path.join(FD_SELF, 'package.json'), 'utf8')).version
-        }
-        for (let dir = FD_SELF; ; dir = path.dirname(dir)) {
-            let fp = path.join(dir, 'node_modules', name, 'package.json')
-            if (fs.existsSync(fp)) {
-                return JSON.parse(fs.readFileSync(fp, 'utf8')).version
-            }
-            if (path.dirname(dir) === dir) {
-                return null
-            }
-        }
-    }
-    catch (err) {
-        return null
-    }
-}
+//reTmpOut, fdOut內前次中斷所遺之暫存檔名: 現行fsWriteBufferAtomic之「<檔名>.<pid>-<時間>-<亂數>.tmp」, 與先前版本之「<檔名>.tmp-recompute」
+let reTmpOut = /(\.\d+-[0-9a-z]+-[0-9a-z]{0,4}\.tmp|\.tmp-recompute)$/
 
 
 //readOrMissing, 續跑與寫出所依之既有檔案之讀取: 只有不存在(ENOENT)者回傳def; 讀不到者以固定訊息`can not read a folder of the work root`拋出(系統錯誤碼於code), 不得當成沒有(journal會被清空重記, 輸出夾之既有檔會被覆寫)
@@ -184,7 +161,7 @@ let readRecomputeOpt = (cfg, opt) => {
 
     let takeLimit = rd.strictInt('takeLimit', 2, { min: 1 }, 'a positive integer')
     let limit = rd.strictInt('limit', 0, { min: 0 }, 'a non-negative integer') //0為全部
-    let files = rd.strict('files', null, (v) => Array.isArray(v) && v.length > 0 && Array.from(v).every((f) => isestr(f)), 'a non-empty array of file name strings')
+    let files = rd.strictArr('files', null, { check: isestr, min: 1 }, 'a non-empty array of file name strings')
 
     //stopOnError, write恆中止
     let vStop = optBol(rd, 'stopOnError', null)
@@ -237,7 +214,7 @@ let readRecomputeOpt = (cfg, opt) => {
  * 結束時(含例外中止，標crashed)寫report_<mode>.json(統計)、failures_<mode>.json(全部不合格)、cross_<mode>.json(跨過入庫門檻與無門檻者之全部清單)、overUIni_<mode>.json(新口徑之最大持倉名義超過uIni者，只列不處置)、nameMismatch_<mode>.json(檔名與檔內交易次數級距不一致者，只列)，並回傳統計
  * 入庫門檻取檔內solve.thREquivalentCumuProfitOrLossFinalNormYear；檔內無門檻者，給opt.thEqYr即以之計(nThFallback)，未給則列為noThreshold、不計入跨門檻(套件不給預設門檻)
  * 檔內settings已等於目標者(uIni之數值相同、unit以buildBaseUnitNotional之key判同一口徑且記錄欄asOf、source與其他欄相同；檔內settings.uIni與settings.unit之數字字串與數字同值者視為相同〔回測套件1.1.43起對兩者皆收數字字串並轉型，忠實重放可通過〕，already者逐位複製含原字串寫法)且fitness與rSharpe為現行算法者為already；檔內settings.uIni為無效值(非數字字串、非正數或非數值型別)者於忠實重放時被回測套件拒絕，記error(訊息不含輸入值)、不中斷整批；選項之數字字串(uIni、unit、thEqYr、takeLimit、limit)檢測通過即轉為數值，錯誤訊息為`invalid opt.<名稱>: must be <種類>`、不含輸入值
- * 檔案系統操作改用wsemi既有函數: write之改名覆蓋經fsRenameFileSafe(Windows上占用類錯誤重試至多5次，第n次重試前等50*n毫秒，原為100*n毫秒；目標為資料夾或連結者立即拒絕不重試，原重試至用盡後拋原生錯誤)，失敗以固定訊息`invalid opt.fdOut: must allow writing strategy files (<錯誤碼>)`拋出(原拋原生錯誤，訊息含路徑)，暫存檔仍留待下次起跑清除；兩夾之關係判定見pathRelation.mjs；使用方須配合: 無
+ * 檔案系統操作改用wsemi既有函數: write之寫出經fsWriteBufferAtomic(同夾暫存檔「<檔名>.<pid>-<時間>-<亂數>.tmp」寫成後改名覆蓋；Windows上占用類錯誤重試至多5次，第n次重試前等50*n毫秒；目標為資料夾或連結者立即拒絕不重試)，失敗時移除暫存檔並以固定訊息`invalid opt.fdOut: must allow writing strategy files (<錯誤碼>)`拋出；行程被強制結束所遺之暫存檔(含先前版本之「<檔名>.tmp-recompute」)於下次起跑清除；兩夾之關係判定見pathRelation.mjs
  * 只處理fdIn第1層之json檔(依檔名排序)；不新增、不刪除、不改名任何策略檔；相對路徑皆相對於呼叫時之工作目錄(process.cwd())
  * 時間口徑: 忠實重放以檔內settings(含其intervalSec、timeBasis)；cfg.timeBasis有給時目標口徑另含{intervalSec,timeBasis}(新口徑之settings記之，摘要依之重算；交易筆數、已平倉筆數、勝率與檔名照常斷言不變)，未給時檔內之時間欄原樣保留(同既有)
  * 交易次數級距: 檔名之不變檢查與nameMismatch以檔內solve.levelNumTradeBounds(以w-trade-solve之opt.levelNumTradeBounds求得者)呼叫genStrategyFileName，未記者為預設級距(同既有)
@@ -276,7 +253,10 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
     let runParfor = isfun(get(deps, 'parfor', null)) ? deps.parfor : parfor
 
     //選項檢核(先於任何讀檔與寫檔; 給了而無效即throw)
-    let { mode, fdIn, target, thEqYr, takeLimit, limit, files, stopOnError, resume, fdOut, fdReport, nameReport, onProgress } = readRecomputeOpt(cfg, opt)
+    let { mode, fdIn: fdInGiven, target, thEqYr, takeLimit, limit, files, stopOnError, resume, fdOut, fdReport, nameReport, onProgress } = readRecomputeOpt(cfg, opt)
+    let cfgGiven = cfg
+    cfg = cfgAt(cfgGiven) //路徑於呼叫當下定案(先於任何等待; 統計檔與續跑紀錄所記之路徑仍為呼叫端所給者)
+    let fdIn = fsGetAbsPath(fdInGiven)
 
     //fdIn
     let msgIn = 'invalid opt.fdIn: must be an existing folder'
@@ -400,7 +380,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         let elapsedMs = Date.now() - t0
         let report = {
             mode,
-            fdIn,
+            fdIn: fdInGiven,
             fdOut,
             fdReport,
             target,
@@ -455,7 +435,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
 
         //journal, 首行為header, 其後每檔一行
         let fpJournal = path.resolve(fdReport, `journal_${mode}.jsonl`)
-        let header = { header: true, mode, fdIn, fdOut, target, fdOhlc: cfg.fds.ohlc, fdParam: cfg.fds.param, timeZone: cfg.timeZone, thEqYr, versions }
+        let header = { header: true, mode, fdIn: fdInGiven, fdOut, target, fdOhlc: cfgGiven.fds.ohlc, fdParam: cfgGiven.fds.param, timeZone: cfg.timeZone, thEqYr, versions }
         let resumed = false
         let kept = null //續跑而末行為半截(中斷所致)時, 丟棄半截後之紀錄全文; 其他情形為null
         let text = resume ? readOrMissing(() => fs.readFileSync(fpJournal, 'utf8'), null) : null
@@ -540,7 +520,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
             }
             checkFolders() //建立後再核一次(目錄本體之比對此時才生效)
             for (let f of readOrMissing(() => fs.readdirSync(fdOut), [])) {
-                if (f.endsWith('.tmp-recompute')) {
+                if (reTmpOut.test(f)) {
                     removeFile(path.resolve(fdOut, f), 'opt.fdOut')
                 }
             }
@@ -558,11 +538,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         n = jobs.length
         let nr = Math.max(Math.floor(n / 200), 1)
         let ABORT = new Error('recompute aborted')
-        let writeAtomic = (fp, data) => {
-            let tmp = `${fp}.tmp-recompute`
-            chkOut(fsCreateFile(tmp, data)) //以排他方式建立(前次所遺者已於起跑時清除)
-            renameRetry(tmp, fp)
-        }
+        let writeAtomic = (fp, data) => chkOut(fsWriteBufferAtomic(fp, data, { retries: 5, createParent: false })) //暫存檔寫成後改名覆蓋; 前次中斷所遺者於起跑時清除(見reTmpOut)
         let onResult = (r, k) => {
             i++
             let fn = jobs[k].fn
@@ -624,7 +600,7 @@ let recomputeStrategies = async (cfg, opt = {}, deps = {}) => {
         //例外中止: 已開始處理者寫部分報告(標crashed)後再拋出; 起跑前之檢核失敗(header不符、fdOut非空、既有檔讀不到等)不寫報告, 以免覆蓋前次之報告
         if (started) {
             try {
-                buildReport(String((err && err.message) || err || 'unknown')) //所擲之值為null等者亦標crashed
+                buildReport(errTextOf(err)) //所擲之值為null等者亦標crashed
             }
             catch (err2) {}
         }

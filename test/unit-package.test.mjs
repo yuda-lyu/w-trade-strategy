@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { execFileSync, execSync } from 'child_process'
 import { isBuiltin } from 'module'
+import { pathToFileURL } from 'url'
 import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 import { mjsFilesOf, examplesOf, runExample } from './tools/jsdocExamples.mjs'
 
@@ -183,6 +184,34 @@ describe('unit-package', function() {
             assert.ok(g.includes('let fdSrc = \'./src\'') && g.includes('let fdTar = \'./dist\'') && g.includes('fns: \'WTradeStrategy.mjs\''))
             for (let f of ['sgud/exp/experience.md', 'sgud/proc/process.md', 'sgud/rule/rulebook.md', 'sgud/state/state.md']) {
                 assert.ok(fs.existsSync(path.join(ROOT, f)), `須有 ${f}`)
+            }
+        })
+
+        //規格來源: 規則帳本TS-19 —— 重算統計所記之版本, 自打包產物(單層dist/, 安裝於使用端之node_modules)執行時亦取得正確值:
+        //  本套件取其套件根之版本, 相依取本套件實際解析到之一份(先於提升至使用端根之他版)
+        it('版本: 自單層打包產物(使用端node_modules內)讀取時, 本套件取套件根之版本、相依取最近之一份(不取提升之他版、不因距套件根之層數不同而得null)', async() => {
+            let tmp = makeTmp('pkgver')
+            try {
+                let fdApp = path.join(tmp.dir, 'consumer')
+                let fdPkg = path.join(fdApp, 'node_modules', 'w-trade-strategy')
+                let fdDist = path.join(fdPkg, 'dist')
+                fs.mkdirSync(fdDist, { recursive: true })
+                let mk = (fd, name, version) => {
+                    fs.mkdirSync(path.join(fd, 'node_modules', name), { recursive: true })
+                    fs.writeFileSync(path.join(fd, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }), 'utf8')
+                }
+                fs.writeFileSync(path.join(fdPkg, 'package.json'), JSON.stringify({ name: 'w-trade-strategy', version: '9.8.7' }), 'utf8')
+                mk(fdApp, 'w-trade-solve', '1.1.1') //提升至使用端根之他版
+                mk(fdPkg, 'w-trade-solve', '9.9.9') //本套件實際解析到者
+                mk(fdApp, 'w-trade-backtest', '2.2.2')
+                for (let f of fs.readdirSync(path.join(ROOT, 'src', 'util')).filter((f) => f.endsWith('.mjs'))) {
+                    fs.copyFileSync(path.join(ROOT, 'src', 'util', f), path.join(fdDist, f)) //單層, 距套件根一層(同dist/)
+                }
+                let { default: pkgVersionOf } = await import(pathToFileURL(path.join(fdDist, 'pkgVersion.mjs')).href)
+                assert.deepStrictEqual(['w-trade-strategy', 'w-trade-solve', 'w-trade-backtest', 'w-none-x'].map((n) => pkgVersionOf(n)), ['9.8.7', '9.9.9', '2.2.2', null])
+            }
+            finally {
+                tmp.cleanup()
             }
         })
 

@@ -37,6 +37,9 @@ let MSG_KLINE = 'invalid cfg.fds.param: must not hold a file named as a K-line f
 let msgSource = (n) => `invalid cfg.fds.param: must hold factors computed from the current K-line files (${n} definitions are not); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`
 let msgBuilding = (name) => `invalid ${name}: must be a complete output of buildCache (the last run did not finish); run buildCache again`
 let msgOther = (name) => `invalid ${name}: must be the file recorded in meta/cache.json; run buildCache again`
+let msgVersions = (name) => `invalid ${name}: must be built by the current calculation functions; run buildCache again`
+let msgKline = (name) => `invalid ${name}: must be built from the current K-line file; run buildCache again`
+let msgNoRecord = (n) => `invalid cfg.fds.param: must hold factors with records of their calculation functions (${n} series files have none); run buildParams again (empty cfg.fds.param first if some of those definitions are no longer used)`
 
 //newCfg, 新工作根之設定(合成K線240根)
 let newCfg = (ov = {}) => normalizeCfg(cfgOf(fdTmp, N, { root: path.resolve(fdTmp, `r${++k}`), ...ov }).cfg)
@@ -386,7 +389,7 @@ describe('unit-stages(各階段之中斷與來源檢查)', function() {
             await isRead(c, both(null), 'K3重跑')
         })
 
-        it('紀錄存在而快取檔已換成別份: 兩種普測拒絕, buildCache重建; 前版之快取(沒有紀錄檔, 或紀錄沒有雜湊)照舊放行; 紀錄無法解析者拒絕', async function() {
+        it('紀錄存在而快取檔已換成別份: 兩種普測拒絕, buildCache重建; 前版之快取(沒有紀錄檔, 或紀錄沒有版本)亦拒絕並指示重建; 紀錄無法解析者拒絕', async function() {
             let c = cloneOf()
             let fp = fpCacheOf(c)
             let raw = fs.readFileSync(fp)
@@ -395,11 +398,13 @@ describe('unit-stages(各階段之中斷與來源檢查)', function() {
             await isRead(c, both(msgOther('cfg.fds.cache')), '換檔')
             assert.equal((await buildCache(c)).changed, true)
             await isRead(c, both(null), '換檔後重建')
-            let { hashCache: _h, hashOhlc: _o, ...old } = rec
+            let { hashCache: _h, hashOhlc: _o, versions, ...old } = rec
             fs.writeFileSync(meta(c), JSON.stringify(old), 'utf8')
-            await isRead(c, both(null), '前版之紀錄')
+            await isRead(c, both(msgVersions('cfg.fds.cache')), '前版之紀錄(沒有版本與雜湊)')
+            fs.writeFileSync(meta(c), JSON.stringify({ ...old, versions }), 'utf8')
+            await isRead(c, both(msgKline('cfg.fds.cache')), '有版本而沒有雜湊(非任一版所寫)不放行')
             fs.rmSync(meta(c))
-            await isRead(c, both(null), '沒有紀錄檔')
+            await isRead(c, both(msgVersions('cfg.fds.cache')), '沒有紀錄檔')
             for (let bad of ['', '{"want":', '[]', 'null', '5']) {
                 fs.writeFileSync(meta(c), bad, 'utf8')
                 await isRead(c, both('invalid meta/cache.json: must be the file buildCache wrote, or not exist; run buildCache again'), bad)
@@ -507,7 +512,7 @@ describe('unit-stages(各階段之中斷與來源檢查)', function() {
             }
         })
 
-        it('K線未改而重跑buildOhlc、或先前版本所建(沒有來源紀錄)者放行; 外部序列不核對', async function() {
+        it('K線未改而重跑buildOhlc者放行; 沒有來源紀錄(先前版本所建, 不知因子由哪一版函數算出)者拒絕並指示重跑buildParams; 外部序列不核對', async function() {
             let c = cloneOf()
             await buildOhlc(c)
             await isRead(c, ALL(null), '內容未變')
@@ -515,7 +520,9 @@ describe('unit-stages(各階段之中斷與來源檢查)', function() {
             fs.rmSync(path.resolve(c2.fds.meta, 'paramsSource.json'))
             await buildOhlc(c2)
             await buildCache(c2)
-            await isRead(c2, ALL(null), '沒有來源紀錄')
+            let nSeries = fs.readdirSync(c2.fds.param).filter((f) => f.endsWith('.json')).length
+            assert.ok(nSeries > 0, '前提')
+            await isRead(c2, ALL(msgNoRecord(nSeries)), '沒有來源紀錄')
             let c3 = cloneOf({ source: src2 })
             fs.rmSync(c3.fds.param, { recursive: true })
             await buildParams(c3, { only: [], series: { signal: ts.map((time, i) => ({ time, param: i % 7 })) } })

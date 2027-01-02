@@ -136,8 +136,8 @@ let { genArrPrice, genArrIndex } = await imp(path.resolve(FD_TEST, 'tools', 'syn
 let { createFakeExchange } = await imp(path.resolve(FD_TEST, 'tools', 'fakeExchange.mjs'))
 globalThis.Date = RealDate
 
-//outHash: 策略庫重算(write)之journal記錄之輸出檔位元組之雜湊; 輸出檔內含worker執行緒以真實時鐘寫入之時刻欄(timeTest等, 不受本檔之假時鐘約束), 同一份src連跑兩次亦不同; 輸出檔本身已列入輸出樹(時刻欄遮蔽後逐檔比對), 故遮此雜湊不減弱比對
-let MASK_KEYS = new Set(['elapsedMs', 'timeSolved', 'timeTest', 'msPerFile', 'at', 'srcMtimeMs', 'outHash'])
+//outHash、srcHash: 策略庫重算之journal記錄之輸出檔、來源檔位元組之雜湊; 該二檔皆含worker執行緒以真實時鐘寫入之時刻欄(timeTest等, 不受本檔之假時鐘約束), 同一份src連跑兩次亦不同; 檔本身已列入輸出樹(時刻欄遮蔽後逐檔比對), 故遮此雜湊不減弱比對
+let MASK_KEYS = new Set(['elapsedMs', 'timeSolved', 'timeTest', 'msPerFile', 'at', 'srcMtimeMs', 'outHash', 'srcHash'])
 let mask = (v) => {
     let text = JSON.stringify(v, (k, x) => (MASK_KEYS.has(k) ? '<t>' : x), 2)
     if (text === undefined) {

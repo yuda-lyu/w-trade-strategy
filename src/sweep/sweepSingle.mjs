@@ -1,12 +1,14 @@
 import path from 'path'
 import map from 'lodash-es/map.js'
 import isearr from 'wsemi/src/isearr.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import dataProvide from 'w-data-tdprovide/src/WDataTdprovide.mjs'
 import genStrategyFileName from 'w-trade-solve/src/genStrategyFileName.mjs'
 import parfor from '../util/parfor.mjs'
 import { readSweepOpt, readSweepBase, errAllFailed, chkInputs, chkSweepCache, chkFactorValues } from './common.mjs'
 import { chkTar, makeRunTar } from './sweepTar.mjs'
 import { listJsonKeys, writeJson } from '../util/fsx.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 
 
 /**
@@ -44,7 +46,10 @@ let sweepSingle = async (cfg, opt = {}) => {
 
     //選項檢核(先於任何讀檔與寫檔; 給了而無效即throw)
     let so = readSweepOpt(cfg, opt, 'sweepSingle')
-    let { fdTar, nameTar, numTradeFinMin, limit, takeLimit, useAssm, usePlateau, cleanFdOut, filterKeys, onProgress } = so
+    let cfgGiven = cfg
+    cfg = cfgAt(cfgGiven) //路徑於呼叫當下定案(先於任何等待; 訊息與回傳之路徑仍為呼叫端所給者)
+    let { fdTar: fdTarGiven, nameTar, numTradeFinMin, limit, takeLimit, useAssm, usePlateau, cleanFdOut, filterKeys, onProgress } = so
+    let fdTar = fsGetAbsPath(fdTarGiven)
 
     //check, 輸出夾不得與本次所讀之資料夾重疊(清空即刪掉自己之來源)
     chkTar(cfg, fdTar, nameTar, [{ path: so.fpCache, name: so.nameCache, isFile: true }])
@@ -64,7 +69,7 @@ let sweepSingle = async (cfg, opt = {}) => {
         keys = await filterKeys(keys)
     }
     if (!isearr(keys)) {
-        throw new Error(`param資料夾[${cfg.fds.param}]無因子序列`)
+        throw new Error(`param資料夾[${cfgGiven.fds.param}]無因子序列`)
     }
     if (limit > 0) {
         keys = keys.slice(0, limit)
@@ -118,7 +123,7 @@ let sweepSingle = async (cfg, opt = {}) => {
             throw errAllFailed('sweepSingle', errs[0])
         }
 
-        return { nFactors: n, nOut, fdTar, elapsedMs: Date.now() - t0 }
+        return { nFactors: n, nOut, fdTar: fdTarGiven, elapsedMs: Date.now() - t0 }
     })
 }
 

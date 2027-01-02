@@ -2,7 +2,9 @@ import { MSG as MSG_NET, blockedCount } from './tools/netGuard.mjs'
 import assert from 'assert/strict'
 import fs from 'fs'
 import path from 'path'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import normalizeCfg from '../src/cfg.mjs'
+import { optStrs } from '../src/util/readOpt.mjs'
 import createPipeline from '../src/createPipeline.mjs'
 import buildOhlc, * as ohlcMod from '../src/data/buildOhlc.mjs'
 import fetchBinance, * as fetchMod from '../src/data/fetchBinance.mjs'
@@ -87,14 +89,14 @@ describe('unit-optStrict(給了而無效之選項一律拒絕)', function() {
         let train = { timeStart: '2023-01-01T00:00:00', timeEnd: '2023-02-01T00:00:00' }
         let unit = { rule: { stepSize: 0.001, minQty: 0.001, minNotional: 5, asOf: '2026-01-01T00:00:00', source: 'test' }, buffer: 1.1, units: 1 }
 
-        it('含不認得之鍵者拒絕並列出可用之鍵, 不列傳入之鍵名(原本靜默忽略, 如settings.rfee使手續費仍為預設)', async function() {
+        it('含不認得之鍵者拒絕並列出可用之鍵(傳入之鍵名只在為識別字形式時附於訊息末, 其他形式不列)(原本靜默忽略, 如settings.rfee使手續費仍為預設)', async function() {
             let cases = [
                 [{ settings: { [PROBE]: 0.001 } }, 'invalid cfg.settings: must only have keys uIni, uTrade, rFee, unit'],
-                [{ settings: { rFee: 0.001, rfee: 0.001 } }, 'invalid cfg.settings: must only have keys uIni, uTrade, rFee, unit'],
+                [{ settings: { rFee: 0.001, rfee: 0.001 } }, 'invalid cfg.settings: must only have keys uIni, uTrade, rFee, unit (unknown key: rfee)'],
                 [{ settings: { unit: { ...unit, [PROBE]: 1 } } }, 'invalid cfg.settings.unit: must only have keys rule, buffer, units'],
                 [{ train: { ...train, [PROBE]: 1 } }, 'invalid cfg.train: must only have keys timeStart, timeEnd, timeEndByMode'],
-                [{ train: { ...train, timeEndByMode: { Long: '2023-01-15T00:00:00' } } }, 'invalid cfg.train.timeEndByMode: must only have keys long, short'],
-                [{ fds: { params: 'x' } }, 'invalid cfg.fds: must only have keys raw, ohlc, param, cache, strategies, strategiesP1, strategiesP2, meta'],
+                [{ train: { ...train, timeEndByMode: { Long: '2023-01-15T00:00:00' } } }, 'invalid cfg.train.timeEndByMode: must only have keys long, short (unknown key: Long)'],
+                [{ fds: { params: 'x' } }, 'invalid cfg.fds: must only have keys raw, ohlc, param, cache, strategies, strategiesP1, strategiesP2, meta (unknown key: params)'],
                 [{ source: { price: [], [PROBE]: [] } }, 'invalid cfg.source: must only have keys price, index'],
             ]
             for (let [ov, msg] of cases) {
@@ -701,6 +703,25 @@ describe('unit-optStrict(給了而無效之選項一律拒絕)', function() {
                 assert.deepEqual(got.map((v) => v.slice(0, 2)), [[0, undefined], [1, undefined], [2, undefined]], fn)
                 assert.ok(got.every(([, , err]) => typeof err === 'string' && err !== '' && !/\n|\.mjs|file:/.test(err)), `${fn} ${got[0][2]}`)
             }
+        })
+
+        it('陣列選項之元素為存取器者以檢核當下所取之值處理, 每個元素只讀一次(改前檢核後再讀一次而取到另一值)', function() {
+            let flip = (first, later) => {
+                let n = 0
+                let a = [first]
+                Object.defineProperty(a, 0, { enumerable: true, configurable: true, get: () => (n++ === 0 ? first : later) })
+                return { a, count: () => n }
+            }
+            let [l, s, o] = [flip(0.5, 1.7), flip(-0.5, -1.7), flip('a', 99)]
+            let sc = sweepCfgOf(base, { thsLong: l.a, thsShort: s.a })
+            assert.deepStrictEqual([sc.thsLong, l.count(), sc.thsShort, s.count()], [[0.5], 1, [-0.5], 1])
+            assert.deepStrictEqual([optStrs(getOptReader('demo', { only: o.a }), 'only'), o.count()], [['a'], 1])
+        })
+
+        it('過濾後沒有任何因子鍵者拒絕, 既有輸出不變; 訊息之資料夾為呼叫端所給者', async function() {
+            let s0 = snap(base.root)
+            assert.equal(await msgOf(() => sweepSingle(base, { filterKeys: () => [], takeLimit: 1 })), `param資料夾[${base.fds.param}]無因子序列`)
+            assert.deepEqual(snap(base.root), s0)
         })
 
         it('filterKeys可為非同步函數: 只普測其所留之因子', async function() {

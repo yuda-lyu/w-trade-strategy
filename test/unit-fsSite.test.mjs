@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import normalizeCfg from '../src/cfg.mjs'
-import { listJsonKeys, countJson, removeEmptyArrayJsons } from '../src/util/fsx.mjs'
+import { listJsonKeys, countJson, removeEmptyArrayJsons, ensureFolder } from '../src/util/fsx.mjs'
 import { commitBasis, readBasis } from '../src/util/basis.mjs'
 import { canonOf, isWithin, relationOf } from '../src/recompute/pathRelation.mjs'
 import { acquireRecomputeLock, releaseRecomputeLock } from '../src/recompute/recomputeLock.mjs'
@@ -117,6 +117,25 @@ describe('fsSite(檔案系統類站點改用wsemi既有函數)', function() {
             }
             assert.deepStrictEqual(listJsonKeys(path.resolve(fd, 'nonexist')), []) //不存在者照舊為空
             assert.strictEqual(countJson(path.resolve(fd, 'nonexist')), 0)
+        })
+
+        it('TS-45 資料夾之實體位置查詢被拒(realpathSync擲EPERM)時仍以狀態判定為資料夾(建夾函數不拒收); 其內之json檔列舉不到者以固定訊息拋出, 不當成空夾(原本回[]與0)', function() {
+            let fd = newFd('json-eperm')
+            fs.writeFileSync(path.resolve(fd, 'a.json'), '[]', 'utf8')
+            let rp = fs.realpathSync
+            let denied = () => {
+                throw Object.assign(new Error('denied'), { code: 'EPERM' })
+            }
+            denied.native = denied
+            fs.realpathSync = denied
+            try {
+                assert.strictEqual(ensureFolder(fd, 'cfg.fds.param'), fd)
+                assert.throws(() => listJsonKeys(fd), { message: 'can not read a folder of the work root' })
+                assert.throws(() => countJson(fd), { message: 'can not read a folder of the work root' })
+            }
+            finally {
+                fs.realpathSync = rp
+            }
         })
 
         it('TS-45 listJsonKeys之次序同原本(readdirSync所列之次序, 不另排序): 下游(sweepSingle逐因子、removeEmptyArrayJsons之回傳)依此次序', function() {

@@ -72,5 +72,5 @@
 - **TS-67 欄位是否齊備看全部之根**(`fieldsOf`、`fieldsDropOf`):有值＝有限之十進位數值(wsemi `isenum`;數字字串算有值,`Infinity`、十六進位字串、空字串不算).全無有效值者為缺欄;只有部分之根有值者,取值類之 method(`METHODS_GAP_OK`)與 `opt.calcs` 所給者照算,其餘內建 method 要求每根有值(任一根缺值即整批拋錯)故剔除,理由列於 `dropped`.
   - 新增內建 method 時須以「前段、中段、尾段各缺一根」實跑,決定是否列入 `METHODS_GAP_OK`.測試:`unit-paramsInput` P03、P04.
 - **留在因子夾而本次沒有產出之鍵**列於回傳之 `keysNotWritten`,不刪檔(TS-13、TS-33 之補充):刪檔會使仍引用該鍵之既有策略無從重放,故只告知.測試:`unit-paramsInput` P05.
-- **已知限制:相依套件之版本不入來源紀錄**(TS-62 之補充):`meta/paramsSource.json` 只核對 K 線檔之內容,`w-data-trade` 之公式改變後舊因子仍視為有效,而重跑 `buildParams` 不給 `recalibrate` 者序列為新、nm 為舊.升級相依而輸出改變者,README〈Breaking changes〉須寫明以 `recalibrate: true` 重建.可行作法為於來源紀錄加計算規則之版本戳記,代價為每次升級(含輸出未變者)皆要求重建,未做.
+- **計算函數之版本入來源紀錄**(TS-62 之補充;2027-01-02 起由 TS-72 處理):`meta/paramsSource.json` 除 K 線檔之內容外另記各定義所依計算函數之輸出版本(`w-data-trade` 之 `outputVersions`),版本不同者普測、求解與重算拒絕;只有輸出改變者版本才加 1,故升級而輸出未變者不要求重建.原載「`meta/paramsSource.json` 只核對 K 線檔之內容……版本戳記……未做」→ 如上.仍不涵蓋者:`opt.calcs` 之自訂計算函數(其改變由使用端以 `recalibrate: true` 重建),見 `rulebook_versions.md` TS-72.
 - **目錄之 `optMethod` 起點值與相依套件之公式**:升級 `w-data-trade` 而涉及目錄所取用之欄者,以同一批資料(含真實 K 線,與一段價格不變、零成交者)新舊各算一次,比對各序列、nm 與校正所得之 `optMethod`;起點值受影響者重新率定.目錄不存 `nm`.

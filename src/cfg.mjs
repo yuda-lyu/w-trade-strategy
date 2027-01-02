@@ -26,21 +26,7 @@ import { optObj, optTime, readerOfNested } from './util/readOpt.mjs'
  *
  * @type {Object}
  */
-let INTERVALS = {
-    '1m': 60,
-    '3m': 3 * 60,
-    '5m': 5 * 60,
-    '15m': 15 * 60,
-    '30m': 30 * 60,
-    '1hr': 60 * 60,
-    '2hr': 2 * 60 * 60,
-    '4hr': 4 * 60 * 60,
-    '6hr': 6 * 60 * 60,
-    '8hr': 8 * 60 * 60,
-    '12hr': 12 * 60 * 60,
-    '1day': 24 * 60 * 60,
-    '1week': 7 * 24 * 60 * 60,
-}
+let INTERVALS = Object.fromEntries(Object.entries(getIntervals()).map(([k, v]) => [k, v.dataSec]))
 
 
 /**

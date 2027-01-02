@@ -99,7 +99,7 @@ describe('基礎單位(settings.unit)', function() {
             assert.deepStrictEqual(u, { rule: { ...ruleT, note: 'x' }, buffer: 0.1, units: 1 }) //B1 補齊
             assert.deepStrictEqual(inp, { rule: { ...ruleT, note: 'x' } }) //B1 不改呼叫端
             for (let ext of [{ extra: 1 }, { bufer: 0.2 }, { unit: 2 }]) { //TS-58: 打錯者不得改用預設之緩衝與單位數
-                assert.throws(() => normalizeUnit({ rule: ruleT, ...ext }), { message: 'invalid unit: must only have keys rule, buffer, units' })
+                assert.throws(() => normalizeUnit({ rule: ruleT, ...ext }), { message: `invalid unit: must only have keys rule, buffer, units (unknown key: ${Object.keys(ext)[0]})` })
             }
             u.rule.minNotional = 99
             assert.strictEqual(inp.rule.minNotional, 20) //B1 為副本

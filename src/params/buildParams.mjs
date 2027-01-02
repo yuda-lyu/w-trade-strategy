@@ -5,6 +5,7 @@ import map from 'lodash-es/map.js'
 import filter from 'lodash-es/filter.js'
 import find from 'lodash-es/find.js'
 import includes from 'lodash-es/includes.js'
+import isEqual from 'lodash-es/isEqual.js'
 import omit from 'lodash-es/omit.js'
 import sortBy from 'lodash-es/sortBy.js'
 import isestr from 'wsemi/src/isestr.mjs'
@@ -18,16 +19,61 @@ import istime from 'wsemi/src/istime.mjs'
 import haskey from 'wsemi/src/haskey.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import foldFileName from 'wsemi/src/foldFileName.mjs'
 import wdt from 'w-data-trade/src/WDataTrade.mjs'
 import { chkIntervalSec, INTERVAL_SEC_BASE } from 'w-data-trade/src/resolvePeriods.mjs'
 import CATALOG from './catalog.mjs'
 import { ensureFolder, readJsonState, writeJson, listJsonKeys, removeEmptyArrayJsons, nowIso } from '../util/fsx.mjs'
 import { isSeriesKey, hasCaseClash } from '../util/keyName.mjs'
 import { checkBasis, commitBasis } from '../util/basis.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 import { chkWallClockBound } from '../util/wallClock.mjs'
 import { optBol, optFun, optObj, optStrs, readerOfNested } from '../util/readOpt.mjs'
 import { readKline, chkOhlcDone } from '../data/readOhlc.mjs'
 import { klineKeysOf, isKlineKey, openParams } from './paramsState.mjs'
+import { dataVersionsOf, isVersions, isCurrentData } from '../util/calcVersions.mjs'
+
+
+//METHOD_CALCS, 內建method之計算函數(w-data-trade)與其固定之選項: buildKp之接線與因子之版本紀錄(meta/paramsSource.json、meta/params.json)同用此表
+let METHOD_CALCS = {
+    orig: ['calcOrig'],
+    ma: ['calcMa', { norm: false }],
+    maNorm: ['calcMa', { norm: true }],
+    maNormAbs: ['calcMa', { norm: true, normBase: 'meanAbs' }],
+    ema: ['calcEma', { norm: false }],
+    emaNorm: ['calcEma', { norm: true }],
+    emaNormAbs: ['calcEma', { norm: true, normBase: 'meanAbs' }],
+    vec: ['calcVec', { norm: false }],
+    vecNorm: ['calcVec', { norm: true }],
+    vecNormAbs: ['calcVec', { norm: true, normBase: 'meanAbs' }],
+    kdj: ['calcKdj'],
+    macd: ['calcMacd'],
+    vortex: ['calcVortex'],
+    rsi: ['calcRsi'],
+    klr: ['calcKlr'],
+    atr: ['calcAtr'],
+    bbpb: ['calcBbpb'],
+    obv: ['calcObv'],
+    mfi: ['calcMfi'],
+    adx: ['calcAdx'],
+    donchian: ['calcDonchian'],
+    supertrend: ['calcSupertrend'],
+    keltner: ['calcKeltner'],
+    vwap: ['calcVwap'],
+    cvd: ['calcCvd'],
+    ats: ['calcAts'],
+    ichimoku: ['calcIchimoku'],
+    candle: ['calcCandle'],
+    dirChange: ['calcDirChange'],
+    momz: ['calcMomz'],
+    volx: ['calcVolx'],
+    down: ['calcDown'],
+    flow: ['calcFlow'],
+}
+
+
+//calcNamesOf, methods所用之內建計算函數名; opt.calcs所給(含覆寫內建)者為使用端之函數, 不在outputVersions內, 不記(其改變由使用端以opt.recalibrate重建)
+let calcNamesOf = (methods, methodsOwn) => methods.filter((m) => !methodsOwn.includes(m) && Object.hasOwn(METHOD_CALCS, m)).map((m) => METHOD_CALCS[m][0])
 
 
 /**
@@ -55,40 +101,10 @@ let buildKp = (calcs = {}, opt = {}) => {
     let intervalSecOpt = get(opt, 'intervalSec', null)
     let intervalSec = (intervalSecOpt === null || intervalSecOpt === undefined) ? INTERVAL_SEC_BASE : chkIntervalSec(intervalSecOpt) //給了即檢核(無效即throw), 檢測之值即使用之值
     let o = (opt2 = {}, ext = {}) => ({ intervalSec, ...opt2, ...ext })
-    let kp = {
-        orig: async (arr, key, opt2 = {}) => wdt.calcOrig(arr, key, o(opt2)),
-        ma: (arr, key, opt2 = {}) => wdt.calcMa(arr, key, o(opt2, { norm: false })),
-        maNorm: (arr, key, opt2 = {}) => wdt.calcMa(arr, key, o(opt2, { norm: true })),
-        maNormAbs: (arr, key, opt2 = {}) => wdt.calcMa(arr, key, o(opt2, { norm: true, normBase: 'meanAbs' })),
-        ema: (arr, key, opt2 = {}) => wdt.calcEma(arr, key, o(opt2, { norm: false })),
-        emaNorm: (arr, key, opt2 = {}) => wdt.calcEma(arr, key, o(opt2, { norm: true })),
-        emaNormAbs: (arr, key, opt2 = {}) => wdt.calcEma(arr, key, o(opt2, { norm: true, normBase: 'meanAbs' })),
-        vec: (arr, key, opt2 = {}) => wdt.calcVec(arr, key, o(opt2, { norm: false })),
-        vecNorm: (arr, key, opt2 = {}) => wdt.calcVec(arr, key, o(opt2, { norm: true })),
-        vecNormAbs: (arr, key, opt2 = {}) => wdt.calcVec(arr, key, o(opt2, { norm: true, normBase: 'meanAbs' })),
-        kdj: (arr, key, opt2 = {}) => wdt.calcKdj(arr, key, o(opt2)),
-        macd: (arr, key, opt2 = {}) => wdt.calcMacd(arr, key, o(opt2)),
-        vortex: (arr, key, opt2 = {}) => wdt.calcVortex(arr, key, o(opt2)),
-        rsi: (arr, key, opt2 = {}) => wdt.calcRsi(arr, key, o(opt2)),
-        klr: (arr, key, opt2 = {}) => wdt.calcKlr(arr, key, o(opt2)),
-        atr: (arr, key, opt2 = {}) => wdt.calcAtr(arr, key, o(opt2)),
-        bbpb: (arr, key, opt2 = {}) => wdt.calcBbpb(arr, key, o(opt2)),
-        obv: (arr, key, opt2 = {}) => wdt.calcObv(arr, key, o(opt2)),
-        mfi: (arr, key, opt2 = {}) => wdt.calcMfi(arr, key, o(opt2)),
-        adx: (arr, key, opt2 = {}) => wdt.calcAdx(arr, key, o(opt2)),
-        donchian: (arr, key, opt2 = {}) => wdt.calcDonchian(arr, key, o(opt2)),
-        supertrend: (arr, key, opt2 = {}) => wdt.calcSupertrend(arr, key, o(opt2)),
-        keltner: (arr, key, opt2 = {}) => wdt.calcKeltner(arr, key, o(opt2)),
-        vwap: (arr, key, opt2 = {}) => wdt.calcVwap(arr, key, o(opt2)),
-        cvd: (arr, key, opt2 = {}) => wdt.calcCvd(arr, key, o(opt2)),
-        ats: (arr, key, opt2 = {}) => wdt.calcAts(arr, key, o(opt2)),
-        ichimoku: (arr, key, opt2 = {}) => wdt.calcIchimoku(arr, key, o(opt2)),
-        candle: (arr, key, opt2 = {}) => wdt.calcCandle(arr, key, o(opt2)),
-        dirChange: (arr, key, opt2 = {}) => wdt.calcDirChange(arr, key, o(opt2)),
-        momz: (arr, key, opt2 = {}) => wdt.calcMomz(arr, key, o(opt2)),
-        volx: (arr, key, opt2 = {}) => wdt.calcVolx(arr, key, o(opt2)),
-        down: (arr, key, opt2 = {}) => wdt.calcDown(arr, key, o(opt2)),
-        flow: (arr, key, opt2 = {}) => wdt.calcFlow(arr, key, o(opt2)),
+    let kp = {}
+    for (let [method, [calc, ext]] of Object.entries(METHOD_CALCS)) {
+        let fun = (arr, key, opt2 = {}) => wdt[calc](arr, key, o(opt2, ext)) //呼叫當下取wdt之函數
+        kp[method] = method === 'orig' ? async (arr, key, opt2 = {}) => fun(arr, key, opt2) : fun
     }
     if (iseobj(calcs)) {
         for (let k of Object.keys(calcs)) {
@@ -495,6 +511,10 @@ let ownNmOf = (nm) => {
 }
 
 
+//okVersionsByKey, meta.versions: 凍結值所依計算函數之輸出版本{'定義id:method':{函數名:正整數}}; 先前版本之meta無此欄
+let okVersionsByKey = (v) => v === undefined || (isPlainObj(v) && Object.values(v).every(isVersions))
+
+
 //readMetaParams, 讀取meta/params.json: 只有不存在者回傳null(新建之工作根); 讀不到者, 與內容不是本套件所寫之形狀者, 皆以固定訊息拋出
 //  不得當成沒有: 其後會以現有數據重算nm與optMethod並覆寫該檔, 凍結值無法由數據回復(數據延長後重算即不同), 既有策略之門檻因而失真
 //  形狀: 物件且含物件之nm與optMethod(皆可為空); nm之各項見okNmItem(計算所得者各版皆寫出有限之avg與大於0之std, 標準差恰為0之序列寫為1); nmPeriod為null、未記, 或含timeStart與timeEnd之物件(各版皆如此寫出)
@@ -505,7 +525,8 @@ let readMetaParams = (fp) => {
     }
     let nmPeriod = get(data, 'nmPeriod', null)
     let okPeriod = nmPeriod === null || (isPlainObj(nmPeriod) && isestr(nmPeriod.timeStart) && isestr(nmPeriod.timeEnd))
-    if (!isPlainObj(data) || !isPlainObj(data.nm) || !Object.values(data.nm).every(okNmItem) || !isPlainObj(data.optMethod) || !okPeriod) {
+    let okDiffer = (v) => v === undefined || (Array.isArray(v) && v.every((k) => isestr(k)))
+    if (!isPlainObj(data) || !isPlainObj(data.nm) || !Object.values(data.nm).every(okNmItem) || !isPlainObj(data.optMethod) || !okPeriod || !okVersionsByKey(data.versions) || !okDiffer(data.nmDiffer)) {
         throw new Error('invalid meta/params.json: must be the file this package wrote, or not exist')
     }
     return data
@@ -608,7 +629,7 @@ let chkOutKeys = (cfg, defs, name) => {
         for (let m of def.methods) {
             for (let d of m.deals) {
                 let head = `${def.cointpe}_${def.keyKind}_${d.keyIn}_${d.keyOut}_${m.method}_`
-                if (klineKeysOf(cfg).some((k) => k.startsWith(head.toLowerCase()))) {
+                if (klineKeysOf(cfg).some((k) => k.startsWith(foldFileName(head)))) {
                     throw new Error(`invalid ${name}.defs: must not output a series named as a K-line file (<name>_price_<interval>, <name>_index_<interval>)`)
                 }
             }
@@ -715,6 +736,8 @@ let readParamsOpt = (cfg, opt, name = 'opt') => {
  * 定義自帶之nm(deal.nm，null與undefined為未自帶)直接採用並凍結，不由數據計算：採用前檢查，不為非空物件、avg非有限數值、std非大於0之有限數值、有byPeriod而非物件或其任一期別不合者(各值之型別須為數值，數字字串亦為不合；讀回該檔時則照收，以相容先前版本所寫者)，依序throw `invalid deal.nm: must be an object of { avg, std }`、`invalid deal.nm.avg: must be a finite number`、`invalid deal.nm.std: must be a finite number greater than 0`、`invalid deal.nm.byPeriod: must be an object of { avg, std } with a finite avg and a finite std > 0`(不含輸入值)，先於任何讀檔與寫檔；keyIn不在該定義之keysIn內者(無對應序列，不經dataConvert檢核)亦同，以免寫入後其後各次執行皆因該檔被拒；meta已凍結該項者沿用凍結值，但定義之值照樣檢查(原本: 不檢查；使用方須配合: 給了者須為有效值)
  * 未完成標記(cfg.fds.meta/params.incomplete.json)：於第一個序列檔之前寫下，內含本次要處理之定義id與外部序列鍵，meta/params.json寫成後移除；中斷或失敗者標記仍在，普測、求解與重算皆拒絕執行，重新執行本函數即可。重跑只處理部分定義者由標記剔除已處理者，剔完才移除；未剔完者列於回傳之incomplete。param夾沒有任何json檔者視為已清空，不沿用前次之標記。原本: 無標記，中斷後新舊序列與凍結值混存而後續階段照讀
  * 各定義所依據之K線檔(價格或溢價指數)之內容雜湊記於cfg.fds.meta/paramsSource.json：K線檔其後改變者，普測與求解拒絕執行，須重新執行本函數(只重算部分定義者，其餘定義仍算舊K線)；外部序列之來源無從得知，不記
+ * 計算函數之輸出版本(w-data-trade之outputVersions；同一輸入之結果改變時其值加1)：meta/paramsSource.json之各定義另記versions(該定義各method之計算函數加dataConvert)，普測、求解與重算遇不同或沒有紀錄者拒絕執行(見paramsState.mjs之chkParams)；meta/params.json之versions按'定義id:method'記凍結值(由數據算得之nm、校正所得之optMethod)所依之版本，校正所得者另含dataCalibrate；定義自帶之nm與opt.calcs之自訂計算函數不記(自訂函數改變由使用端以opt.recalibrate重建)
+ * 未給opt.recalibrate而meta/params.json已有凍結值者：紀錄與現值相同者沿用而不另計算；有紀錄而不同者以現行函數於凍結之nm期間重算nm(不寫檔)與凍結值逐位比對，皆相同者沿用並更新紀錄，有不同者整次throw `invalid cfg.root: must have frozen nm in meta/params.json computed by the current calculation functions (<個數> values were computed by another version); use opt.recalibrate or a new work root`(於任何寫檔之前)；校正所得之optMethod其校正函數或指標函數版本不同者一律拒絕(不重做搜尋)；沒有紀錄(先前版本之工作根)者無從得知是否不同，沿用凍結值並記下現值，重算比對一次，不同者之鍵名列於回傳與meta/params.json之nmDiffer(不拒絕)
  * opt.series之鍵與定義之輸出不得與價格、溢價指數K線檔同名(不分大小寫；讀取端以param夾優先於ohlc夾，同名者即被當成K線)
  * nm之算法：指標一律以全部K線計算(同寫出之序列，起點為資料起點)，nm只取時間落於opt.nmPeriod(預設訓練期；含頭含尾)內之指標值統計，故寫出之序列於該期間內即為標準化(依nmStat之定義中心0、尺度1)；opt.nmPeriod是統計窗而非計算範圍，窗前之K線供指標暖機與累積；nm期間內無K線即throw
  * nm期間凍結於meta/params.json之nmPeriod(null為全部K線)：已有凍結之nm或optMethod者一律沿用所記之期間，本次所給不同者log一行，須opt.recalibrate才改；故首次以nmPeriod為'all'建立者，其後未給opt.nmPeriod時沿用全部K線。原本: nmPeriod為null者一律當成尚未凍結，其後未給時改用cfg.train，同一工作根即混有兩種期間之nm，且nmPeriod被改寫為訓練期; 使用方須配合: 曾以1.0.89以前之版本先給'all'、其後未給而重跑之工作根，其nmPeriod已改寫為訓練期而無從分辨，須以opt.recalibrate重算
@@ -748,7 +771,7 @@ let readParamsOpt = (cfg, opt, name = 'opt') => {
  * @param {Boolean} [opt.calibrateIndex=true] 輸入是否校正index側optMethod布林值；給了而非布林者throw `invalid opt.calibrateIndex: must be a boolean`
  * @param {Boolean} [opt.recalibrate=false] 輸入是否捨棄meta內凍結之nm與optMethod重算布林值；給了而非布林者throw `invalid opt.recalibrate: must be a boolean`
  * @param {Boolean} [opt.useShowLog=false] 輸入是否顯示log布林值；給了而非布林者throw `invalid opt.useShowLog: must be a boolean`
- * @returns {Promise} 回傳Promise，resolve為{nKeys,keys,keysNotWritten,defs,dropped,calibrated,nmComputed,meta,nmScope,nmStat}，keysNotWritten為留在param夾而本次沒有產出之鍵陣列(沒有者為空陣列)，nmScope與nmStat為本次實際採用(新建取opt、已凍結者為凍結值)之取法；本次有移除空序列檔時另含emptyKeys(移除之鍵陣列)；前次未完成之定義或外部序列而本次未處理者另含incomplete({defs,series})
+ * @returns {Promise} 回傳Promise，resolve為{nKeys,keys,keysNotWritten,defs,dropped,calibrated,nmComputed,meta,nmScope,nmStat}，keysNotWritten為留在param夾而本次沒有產出之鍵陣列(沒有者為空陣列)，nmScope與nmStat為本次實際採用(新建取opt、已凍結者為凍結值)之取法；本次有移除空序列檔時另含emptyKeys(移除之鍵陣列)；前次未完成之定義或外部序列而本次未處理者另含incomplete({defs,series})；先前版本之工作根於本次比對而與現行計算函數所得不同之凍結nm鍵名另含nmDiffer(只於有者)
  * @example
  * need test in nodejs.
  *
@@ -759,6 +782,8 @@ let buildParams = async (cfg, opt = {}) => {
 
     //選項檢核(先於口徑標記、建夾、讀檔與寫檔; 給了而無效即throw)
     let { nmScope: nmScopeOpt, nmStat: nmStatOpt, nmPeriod: nmPeriodOpt, defs, only, exclude, kp, methodsOwn, series, calibrateIndex, recalibrate, useShowLog } = readParamsOpt(cfg, opt)
+    let cfgGiven = cfg
+    cfg = cfgAt(cfgGiven) //路徑於呼叫當下定案(先於任何等待; 交給使用端函數者仍為呼叫端之物件)
     let log = (...args) => {
         if (useShowLog) {
             console.log(...args)
@@ -819,6 +844,7 @@ let buildParams = async (cfg, opt = {}) => {
     //meta, 凍結之nm與optMethod(讀取先於停用輸出之取捨; opt.recalibrate之捨棄於其後)
     let fpMeta = path.resolve(fdMeta, 'params.json')
     let meta = readMetaParams(fpMeta)
+    let metaOld = meta === null ? null : { versions: meta.versions, seriesKeys: meta.seriesKeys } //本次執行前之值(opt.recalibrate亦取之), 用以判定工作根是否為先前版本所建
 
     //停用之輸出(deal.legacy): 只留工作根已凍結其nm者, 使既有策略引用之序列照常延長; 其餘(含新建之工作根)不計算
     let nmHad = meta === null ? {} : meta.nm
@@ -888,9 +914,6 @@ let buildParams = async (cfg, opt = {}) => {
         throw new Error(`nm期間[${JSON.stringify(nmPeriod)}]內無K線數據`)
     }
 
-    //basis, 非預設口徑之工作根首次建立時寫入口徑標記(檢查已於函數開頭完成; 寫入於全部檢核之後、任何序列檔之前, 以重讀 → 比對 → 寫入防他行程同時寫入不同口徑)
-    commitBasis(cfg, basisWrite)
-
     //nm期間為指標值之統計窗, 不是計算範圍: 指標自資料起點以K線計算(同寫出之序列; 累積量類之值與暖機段皆一致), nm與index側校正只取窗內(含頭含尾)之值
     //inWin, calc之回傳各期只留窗內之值(nmPeriod為null者全部)
     let inWin = (calc) => async (arr, keyIn, optMethod) => map(await calc(arr, keyIn, optMethod), (r) => ({ ...r, vs: sliceByPeriod(r.vs, nmPeriod) }))
@@ -898,8 +921,167 @@ let buildParams = async (cfg, opt = {}) => {
     //upToWinEnd, 取至窗末(含)之K線, 供index側校正(逐點搜尋, 計算量大): 因果之指標於窗內之值與以全部K線計算者逐值相同, 且校正不讀窗後數據
     let upToWinEnd = (arr) => nmPeriod ? filter(arr, (v) => v.time <= nmPeriod.timeEnd) : arr
 
-    //Pass A: index側optMethod校正(nm依賴optMethod, 故先做)
+    //calibOf, index側定義之method之校正所依: price側同keyKind同method之定義(本次之定義優先, 其次內建目錄)與可對應之輸出; 無可校正者回傳null
+    let calibOf = (def, m) => {
+        if (def.cointpe !== 'index' || !iseobj(m.optMethod)) {
+            return null
+        }
+        let defRef = find(defs, (d) => d.cointpe === 'price' && d.keyKind === def.keyKind && find(d.methods, { method: m.method }))
+        if (!defRef) {
+            defRef = find(map(CATALOG, validateDef), (d) => d.cointpe === 'price' && d.keyKind === def.keyKind && find(d.methods, { method: m.method }))
+        }
+        if (!defRef) {
+            return null
+        }
+        let mRef = find(defRef.methods, { method: m.method })
+        let outsRef = new Set(map(mRef.deals, 'keyOut'))
+        let pairs = []
+        for (let d of m.deals) {
+            let keyOutRef = d.keyOut.replace(/Mod$/, '')
+            if (outsRef.has(keyOutRef)) {
+                pairs.push({ keyOutSrc: d.keyOut, keyOutRef })
+            }
+        }
+        return pairs.length === 0 ? null : { mRef, pairs }
+    }
+
+    //methodsRawOf, 定義之各method(optMethod取凍結者, 未凍結者取定義之值)
+    let methodsRawOf = (def) => map(def.methods, (m) => {
+        let om = get(meta.optMethod, `${def.id}:${m.method}`, null)
+        return {
+            method: m.method,
+            optMethod: withIv(iseobj(om) ? om : (iseobj(m.optMethod) ? m.optMethod : {})),
+            deals: m.deals,
+        }
+    })
+
+    //probeNm, 試算各deal於nm期間內之統計(不寫檔), 回傳各鍵之{nm,min,max}; 只取want(nk)為true者, 同一鍵取第一列
+    let probeNm = async (def, methods, kpUse, want) => {
+        let arrSrc = def.cointpe === 'index' ? arrI : arrP
+        let methodsProbe = map(methods, (m) => ({
+            method: m.method,
+            optMethod: m.optMethod,
+            deals: map(m.deals, (d) => ({ keyIn: d.keyIn, keyOut: d.keyOut, nm: { avg: 0, std: 1 } })),
+        }))
+        let rs = await convert(cfg.name, cfg.symbol, cfg.interval, def.cointpe, def.keyKind, methodsProbe, arrSrc, mapKp(kpUse, inWin), fdParam, {
+            funAddKeysIn: def.funAddKeysIn,
+            keysIn: def.keysIn,
+            denyOutput: true,
+        })
+        let got = new Map()
+        for (let r of rs) {
+            let nk = nmKeyOf(def, r.method, r.keyIn, r.keyOut)
+            if (got.has(nk) || !want(nk)) {
+                continue
+            }
+            if (nmUseNew && !Array.isArray(r.periods)) {
+                throw new Error(`nmScope 'period' and nmStat 'medianIqr' need a newer w-data-trade whose dataConvert returns periods, median, q25 and q75`)
+            }
+            //鍵層(各期別攤平): nmStat為'medianIqr'取中位數與四分位距, 不可用則退回平均與標準差, 再不行為{avg:0,std:1}(現行之取法)
+            let nmMi = nmStat === 'medianIqr' ? nmMedianIqrOf(r) : null
+            let avg = 0
+            let std = 1
+            if (nmMi) {
+                avg = nmMi.avg
+                std = nmMi.std
+            }
+            else {
+                if (nmStat === 'medianIqr') {
+                    log(`  警告: ${nk} 之中位數與四分位距不可用, nm改採平均與標準差`)
+                }
+                avg = isnum(r.avg) && Number.isFinite(r.avg) ? r.avg : 0
+                std = isnum(r.std) && Number.isFinite(r.std) && r.std > 0 ? r.std : 1
+                if (!(isnum(r.std) && Number.isFinite(r.std) && r.std > 0)) {
+                    log(`  警告: ${nk} 之std非有限正數(${r.std}), nm改採{avg:${avg},std:${std}}`) //訊息之avg與std為實際採用者(僅log文字, 不影響寫出之nm; avg有限時保留之, 不改為0)
+                }
+            }
+            let nm = { avg, std }
+            if (nmScope === 'period') {
+                nm.byPeriod = nmByPeriodOf(r.periods, nmStat) //頂層為鍵層之值(無對應期別時之後備), byPeriod只收n至少NM_MIN_N且尺度大於0之期別
+            }
+            got.set(nk, { nm, min: r.min, max: r.max })
+        }
+        return got
+    }
+
+    //frozen, 凍結值(由數據算得之nm、校正所得之optMethod)所依之輸出版本meta.versions: 只看本次處理之定義; 定義自帶nm者與計算函數無關, 不比對
+    //  紀錄與現值相同者沿用而不另計算; 不同或沒有紀錄(先前版本之工作根)者以現行函數於凍結之nm期間重算nm與凍結值逐位比對(不寫檔), 全部判定完成才進行任何寫檔
+    //  紀錄不同者: 有任一值不同即整批拒絕; 校正所得之optMethod於校正函數或該指標函數之版本不同者不重做搜尋, 一律拒絕
+    //  沒有紀錄者: 無從得知是否不同, 不拒絕; 沿用凍結值並記下現值, 不同者之鍵名列於回傳與meta.nmDiffer
     let calibrated = []
+    let calibSet = new Set() //calibSet, 凍結之optMethod出自校正之'定義id:method'
+    let nmDiffer = []
+    let nStale = 0
+    let computedKeysOf = (def, m) => [...new Set(filter(map(m.deals, (d) => (d.nm === null ? nmKeyOf(def, m.method, d.keyIn, d.keyOut) : null)), (nk) => nk !== null && haskey(meta.nm, nk)))]
+    let versionNamesOf = (m, isCalib) => [...calcNamesOf([m.method], methodsOwn), 'dataConvert', ...(isCalib ? ['dataCalibrate'] : [])]
+    let recordsHad = meta.versions ?? {}
+    if (!metaNew) {
+        for (let def of defs) {
+            let need = []
+            for (let m of def.methods) {
+                let mk = `${def.id}:${m.method}`
+                let rec = Object.hasOwn(recordsHad, mk) ? recordsHad[mk] : null
+                let isCalib = false
+                if (rec !== null) {
+                    isCalib = Object.hasOwn(rec, 'dataCalibrate')
+                }
+                else if (haskey(meta.optMethod, mk)) {
+                    //沒有紀錄者由凍結之值判斷: 有可對應之price側輸出, 且本次會校正或凍結值已異於定義之值
+                    isCalib = calibOf(def, m) !== null && (calibrateIndex || !isEqual(meta.optMethod[mk], omitIv(m.optMethod)))
+                }
+                if (isCalib) {
+                    calibSet.add(mk)
+                }
+                let nks = computedKeysOf(def, m)
+                if (nks.length === 0 && !isCalib) {
+                    continue
+                }
+                if (rec !== null) {
+                    if (isCurrentData(rec, versionNamesOf(m, isCalib))) {
+                        continue
+                    }
+                    let namesCalib = [...calcNamesOf([m.method], methodsOwn), 'dataCalibrate']
+                    let now = dataVersionsOf(namesCalib)
+                    if (isCalib && namesCalib.some((k) => rec[k] !== now[k])) {
+                        nStale += Math.max(nks.length, 1)
+                        continue
+                    }
+                }
+                if (nks.length > 0) {
+                    need.push({ m, nks, hasRec: rec !== null })
+                }
+            }
+            if (need.length === 0) {
+                continue
+            }
+            log(`比對凍結之nm: ${def.id}`)
+            let wanted = new Set(need.flatMap((x) => x.nks))
+            let methods = filter(methodsRawOf(def), (m) => need.some((x) => x.m.method === m.method))
+            methods = map(methods, (m) => ({ ...m, deals: filter(m.deals, (d) => wanted.has(nmKeyOf(def, m.method, d.keyIn, d.keyOut))) }))
+            let got = await probeNm(def, methods, mapKp(kp, shareCalc), (nk) => wanted.has(nk))
+            for (let x of need) {
+                for (let nk of x.nks) {
+                    if (got.has(nk) && isEqual(got.get(nk).nm, meta.nm[nk])) {
+                        continue
+                    }
+                    if (x.hasRec) {
+                        nStale++
+                    }
+                    else {
+                        nmDiffer.push(nk)
+                    }
+                }
+            }
+        }
+    }
+    if (nStale > 0) {
+        throw new Error(`invalid cfg.root: must have frozen nm in meta/params.json computed by the current calculation functions (${nStale} values were computed by another version); use opt.recalibrate or a new work root`)
+    }
+
+    //basis, 非預設口徑之工作根首次建立時寫入口徑標記(檢查已於函數開頭完成; 寫入於全部檢核之後、任何序列檔之前, 以重讀 → 比對 → 寫入防他行程同時寫入不同口徑)
+    commitBasis(cfg, basisWrite)
+
+    //Pass A: index側optMethod校正(nm依賴optMethod, 故先做)
     for (let def of defs) {
         if (def.cointpe !== 'index') {
             continue
@@ -912,28 +1094,13 @@ let buildParams = async (cfg, opt = {}) => {
             if (haskey(meta.optMethod, mk)) {
                 continue
             }
-            let defRef = find(defs, (d) => d.cointpe === 'price' && d.keyKind === def.keyKind && find(d.methods, { method: m.method }))
-            if (!defRef) {
-                defRef = find(map(CATALOG, validateDef), (d) => d.cointpe === 'price' && d.keyKind === def.keyKind && find(d.methods, { method: m.method }))
-            }
             let optMethodInit = omitIv(m.optMethod)
-            if (!calibrateIndex || !defRef) {
+            let cal = calibrateIndex ? calibOf(def, m) : null
+            if (cal === null) {
                 meta.optMethod[mk] = optMethodInit
                 continue
             }
-            let mRef = find(defRef.methods, { method: m.method })
-            let outsRef = new Set(map(mRef.deals, 'keyOut'))
-            let pairs = []
-            for (let d of m.deals) {
-                let keyOutRef = d.keyOut.replace(/Mod$/, '')
-                if (outsRef.has(keyOutRef)) {
-                    pairs.push({ keyOutSrc: d.keyOut, keyOutRef })
-                }
-            }
-            if (pairs.length === 0) {
-                meta.optMethod[mk] = optMethodInit
-                continue
-            }
+            let { mRef, pairs } = cal
             let keyIn = def.keysIn[0]
             log(`校正index側optMethod: ${mk} (pairs ${map(pairs, 'keyOutSrc').join(',')})`)
             let r = await wdt.dataCalibrate(inWin(kp[m.method]), upToWinEnd(arrI), upToWinEnd(arrP), pairs, optMethodInit, {
@@ -943,6 +1110,7 @@ let buildParams = async (cfg, opt = {}) => {
                 funLog: useShowLog ? (msg) => console.log(`  ${msg}`) : null,
             })
             meta.optMethod[mk] = r.optMethod
+            calibSet.add(mk)
             calibrated.push({ id: def.id, method: m.method, adopt: r.adopt, optMethod: r.optMethod, optMethodInit, score0: r.score0, scoreBest: r.scoreBest, nEval: r.nEval })
         }
     }
@@ -963,14 +1131,7 @@ let buildParams = async (cfg, opt = {}) => {
     for (let def of defs) {
         let arrSrc = def.cointpe === 'index' ? arrI : arrP
         let kpDef = mapKp(kp, shareCalc) //本定義之探測與寫出共用指標計算(用畢即釋放)
-        let methodsRaw = map(def.methods, (m) => {
-            let om = get(meta.optMethod, `${def.id}:${m.method}`, null)
-            return {
-                method: m.method,
-                optMethod: withIv(iseobj(om) ? om : (iseobj(m.optMethod) ? m.optMethod : {})),
-                deals: m.deals,
-            }
-        })
+        let methodsRaw = methodsRawOf(def)
 
         //need, 定義內有無nm尚未凍結之deal(定義自帶nm者直接採用並凍結)
         let need = false
@@ -989,47 +1150,10 @@ let buildParams = async (cfg, opt = {}) => {
         }
         if (need) {
             log(`計算nm: ${def.id}`)
-            let methodsProbe = map(methodsRaw, (m) => ({
-                method: m.method,
-                optMethod: m.optMethod,
-                deals: map(m.deals, (d) => ({ keyIn: d.keyIn, keyOut: d.keyOut, nm: { avg: 0, std: 1 } })),
-            }))
-            let rs = await convert(cfg.name, cfg.symbol, cfg.interval, def.cointpe, def.keyKind, methodsProbe, arrSrc, mapKp(kpDef, inWin), fdParam, {
-                funAddKeysIn: def.funAddKeysIn,
-                keysIn: def.keysIn,
-                denyOutput: true,
-            })
-            for (let r of rs) {
-                let nk = nmKeyOf(def, r.method, r.keyIn, r.keyOut)
-                if (haskey(meta.nm, nk)) {
-                    continue
-                }
-                if (nmUseNew && !Array.isArray(r.periods)) {
-                    throw new Error(`nmScope 'period' and nmStat 'medianIqr' need a newer w-data-trade whose dataConvert returns periods, median, q25 and q75`)
-                }
-                //鍵層(各期別攤平): nmStat為'medianIqr'取中位數與四分位距, 不可用則退回平均與標準差, 再不行為{avg:0,std:1}(現行之取法)
-                let nmMi = nmStat === 'medianIqr' ? nmMedianIqrOf(r) : null
-                let avg = 0
-                let std = 1
-                if (nmMi) {
-                    avg = nmMi.avg
-                    std = nmMi.std
-                }
-                else {
-                    if (nmStat === 'medianIqr') {
-                        log(`  警告: ${nk} 之中位數與四分位距不可用, nm改採平均與標準差`)
-                    }
-                    avg = isnum(r.avg) && Number.isFinite(r.avg) ? r.avg : 0
-                    std = isnum(r.std) && Number.isFinite(r.std) && r.std > 0 ? r.std : 1
-                    if (!(isnum(r.std) && Number.isFinite(r.std) && r.std > 0)) {
-                        log(`  警告: ${nk} 之std非有限正數(${r.std}), nm改採{avg:${avg},std:${std}}`) //訊息之avg與std為實際採用者(僅log文字, 不影響寫出之nm; avg有限時保留之, 不改為0)
-                    }
-                }
-                meta.nm[nk] = { avg, std }
-                if (nmScope === 'period') {
-                    meta.nm[nk].byPeriod = nmByPeriodOf(r.periods, nmStat) //頂層為鍵層之值(無對應期別時之後備), byPeriod只收n至少NM_MIN_N且尺度大於0之期別
-                }
-                nmComputed.push({ key: nk, avg, std, min: r.min, max: r.max })
+            let got = await probeNm(def, methodsRaw, kpDef, (nk) => !haskey(meta.nm, nk))
+            for (let [nk, v] of got) {
+                meta.nm[nk] = v.nm
+                nmComputed.push({ key: nk, avg: v.nm.avg, std: v.nm.std, min: v.min, max: v.max })
             }
         }
 
@@ -1066,7 +1190,7 @@ let buildParams = async (cfg, opt = {}) => {
     let seriesKeys = []
     for (let [key, arr] of series) {
         if (isfun(arr)) {
-            arr = readSeriesArr(key, await arr(cfg, key))
+            arr = readSeriesArr(key, await arr(cfgGiven, key))
         }
         begin()
         writeJson(path.resolve(fdParam, `${key}.json`), arr, { format: false, name: 'cfg.fds.param' })
@@ -1098,6 +1222,21 @@ let buildParams = async (cfg, opt = {}) => {
     meta.defs = map(defs, 'id')
     meta.dropped = dropped
     meta.seriesKeys = seriesKeys
+    //versions, 本次處理之定義之凍結值所依之版本換為現值(通過上列比對者), 未處理者之紀錄不動
+    let records = { ...recordsHad }
+    for (let def of defs) {
+        for (let m of def.methods) {
+            let mk = `${def.id}:${m.method}`
+            if (computedKeysOf(def, m).length > 0 || calibSet.has(mk)) {
+                records[mk] = dataVersionsOf(versionNamesOf(m, calibSet.has(mk)))
+            }
+        }
+    }
+    meta.versions = records
+    if (nmDiffer.length > 0) {
+        meta.nmDiffer = [...new Set([...(meta.nmDiffer ?? []), ...nmDiffer])]
+        log(`工作根為先前版本所建而無版本紀錄, 下列${nmDiffer.length}個凍結之nm與現行計算函數所得不同(沿用凍結值; 要採現行值請以opt.recalibrate重算): ${nmDiffer.join(',')}`)
+    }
     if (emptyKeys.length > 0) {
         meta.emptyKeys = emptyKeys //只記本次移除者; 無移除時不留此欄(無空序列之工作根其meta欄位不變)
     }
@@ -1108,7 +1247,8 @@ let buildParams = async (cfg, opt = {}) => {
     writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
 
     //incomplete, 記下各定義所依據之K線檔並移除未完成標記; 前次未完成而本次未處理者仍留於標記
-    let incomplete = ses.finish({ ...doing, sources: fromPairs(map(defs, (def) => [def.id, { cointpe: def.cointpe, hash: hashes[def.cointpe] }])) })
+    let sources = fromPairs(map(defs, (def) => [def.id, { cointpe: def.cointpe, hash: hashes[def.cointpe], versions: dataVersionsOf([...calcNamesOf(map(def.methods, 'method'), methodsOwn), 'dataConvert']) }]))
+    let incomplete = ses.finish({ ...doing, sources, written: [...written], metaOld })
     if (incomplete !== null) {
         log(`前次未完成而本次未處理: 定義[${incomplete.defs.join(',')}], 外部序列[${incomplete.series.join(',')}]; 須再執行buildParams處理之(或清空param夾後全部重算), 其間普測、求解與重算皆拒絕執行`)
     }
@@ -1122,6 +1262,7 @@ let buildParams = async (cfg, opt = {}) => {
         dropped,
         ...(emptyKeys.length > 0 ? { emptyKeys } : {}),
         ...(incomplete !== null ? { incomplete } : {}),
+        ...(nmDiffer.length > 0 ? { nmDiffer } : {}),
         calibrated,
         nmComputed: nmComputed.length,
         meta,

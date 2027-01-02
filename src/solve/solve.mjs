@@ -3,11 +3,13 @@ import { Worker } from 'worker_threads'
 import get from 'lodash-es/get.js'
 import isfun from 'wsemi/src/isfun.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import { EVENT_KEYS, prepareSolve, runRound, readSolveOpt, roundRandomOf } from './solveRound.mjs'
 import { serializableCfg } from '../cfg.mjs'
 import { ensureFolder, countJsonOrThrow } from '../util/fsx.mjs'
 import errTextOf from '../util/errText.mjs'
 import { checkBasis } from '../util/basis.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 
 
 /**
@@ -105,7 +107,9 @@ let createSolver = (cfg, opt = {}) => {
             }
         }
     }
-    let fdStrategies = so.fdStrategies !== null ? path.resolve(so.fdStrategies) : cfg.fds.strategies
+    let fdStrategiesGiven = so.fdStrategies !== null ? path.resolve(so.fdStrategies) : cfg.fds.strategies
+    cfg = cfgAt(cfg) //路徑於呼叫當下定案(start()、各輪與worker皆用此; 見cfgAt)
+    let fdStrategies = fsGetAbsPath(fdStrategiesGiven)
 
     //basis, 工作根之口徑檢查(先於建夾與任何輪次; 不一致或無標記而策略庫已有他口徑之策略即throw); 須寫標記者由runRound於首個策略存檔之前以重讀 → 比對 → 寫入(求解選項此時已經w-trade-solve檢測, 無效者不留標記)
     checkBasis(cfg, 'solve', { fdStrategies, optSolve: opt })
@@ -120,7 +124,7 @@ let createSolver = (cfg, opt = {}) => {
         nStrategiesStart: 0,
         workers,
         engine,
-        fdStrategies,
+        fdStrategies: fdStrategiesGiven, //回傳與事件所記者為呼叫端所給之路徑
         errors: [],
     }
     st.nStrategiesStart = st.nStrategies

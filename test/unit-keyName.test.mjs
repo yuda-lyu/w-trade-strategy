@@ -5,6 +5,7 @@ import normalizeCfg from '../src/cfg.mjs'
 import buildOhlc from '../src/data/buildOhlc.mjs'
 import buildParams from '../src/params/buildParams.mjs'
 import isKeyName, { FILE_NAME_MAX, isSeriesKey, hasCaseClash } from '../src/util/keyName.mjs'
+import { isKlineKey } from '../src/params/paramsState.mjs'
 import { buildFdTmp, cfgOf, genTimes } from './tools/synthKit.mjs'
 
 
@@ -92,6 +93,15 @@ describe('組成檔名之鍵(TS-65)', function() {
         assert.equal(hasCaseClash(['\u0130'], ['i']), false) //'İ'轉小寫為兩個字元
         assert.deepEqual([hasCaseClash(['x'], ['x', 'X']), hasCaseClash(['x'], ['X', 'x'])], [true, true]) //同名者與只差大小寫者並存, 不論次序
         assert.equal(hasCaseClash([], ['a']), false)
+    })
+
+    //規格來源: 規則帳本TS-52 —— 序列鍵與K線鍵之同名判定與檔案系統同(不分大小寫者為同一檔)
+    it('isKlineKey: 以檔名之大小寫折疊判定(與hasCaseClash同一判定); 字尾之Σ與其餘位置之σ為同一檔名', function() {
+        let cfg = { keyOhlc: '\u0391\u03A3_price_4hr', keyIndex: '\u0391\u03A3_index_4hr' } //'ΑΣ'
+        assert.equal(isKlineKey(cfg, '\u03B1\u03C3_price_4hr'), true) //'ασ'; 原本整串toLowerCase將字尾前之Σ轉為ς而判為不同
+        assert.equal(isKlineKey(cfg, '\u03B1\u03C3_index_4hr'), true)
+        assert.equal(isKlineKey(cfg, '\u03B1\u03B1_price_4hr'), false)
+        assert.equal(isKlineKey(cfg, 'ΑΣ_price_4hr'), true)
     })
 
     it('N01 normalizeCfg: cfg.name與cfg.interval不能作為單一檔名者以固定訊息拒絕(不含輸入值), 不建任何資料夾; 可作為檔名者照收', async function() {

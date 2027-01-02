@@ -315,8 +315,9 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
                 'buildOhlc.mjs': 1, //前次之meta/ohlc.json: 只供回傳之changed
                 'createPipeline.mjs': 3, //status之顯示
                 'fsx.mjs': 1, //空陣列之判定: 讀不到即不刪除
+                'pkgVersion.mjs': 2, //找套件根與取套件版本: 只讀不寫; 讀不到即版本為null(重算之檔頭不同而拒絕續跑, 不覆寫)
             })
-            assert.deepEqual(count(/existsSync\(/), { 'fsx.mjs': 1, 'recomputeStrategies.mjs': 1 }) //後者為取套件版本
+            assert.deepEqual(count(/existsSync\(/), { 'fsx.mjs': 1, 'pkgVersion.mjs': 1 }) //後者為取套件版本
         })
 
     })
@@ -985,7 +986,7 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
             assert.deepEqual([r.journalTruncated, r.nFromJournal, r.nRun, r.ok], [1, 2, 0, true])
         })
 
-        it('輸出夾與紀錄夾讀不到者之三種訊息: 實體路徑亦取不到為該訊息(無錯誤碼); 實體路徑取得到而狀態讀不到為讀不到之訊息並帶錯誤碼; 只有連結本身之狀態讀不到為無法建夾(建夾函數回報錯誤碼者帶之); 皆不寫檔', async function() {
+        it('輸出夾與紀錄夾讀不到者之兩種訊息: 實體路徑亦取不到為該訊息(無錯誤碼); 實體路徑取得到而狀態讀不到為讀不到之訊息並帶錯誤碼; 皆不寫檔. 只有連結本身之狀態讀不到而所指可取得者照常執行', async function() {
             for (let name of ['fdOut', 'fdReport']) {
                 let { o } = mk()
                 fs.mkdirSync(o.fdOut)
@@ -996,14 +997,19 @@ describe('既有資料讀不到不當成沒有(TS-48)', function() {
                         [['real', 'stat', 'list'], MSG_REAL, undefined],
                         [['stat'], MSG_READ_FOLDER, code],
                         [['follow'], MSG_READ_FOLDER, code],
-                        [['self'], `invalid opt.${name}: must allow creating the folder`, undefined],
                     ]) {
                         let { err } = await withRead(o[name], code, kinds, () => recomputeStrategies(c, o))
-                        assertErr(err, msg, kinds[0] === 'self' && err && err.code === code ? code : c0, `${name} ${code} ${kinds}`) //只有連結本身之狀態讀不到者由建夾函數回報, 轉帶錯誤碼與否依其版本
+                        assertErr(err, msg, c0, `${name} ${code} ${kinds}`)
                         assert.deepEqual(jsonsOf(o.fdOut), [], `${name} ${code} ${kinds}`)
                         assert.deepEqual(snap(o.fdIn), s0)
                     }
                 }
+                //只有連結本身之狀態讀不到(lstatSync)而所指之資料夾取得到者: 資料夾可用, 照常執行
+                let { o: o2 } = mk()
+                fs.mkdirSync(o2.fdOut)
+                fs.mkdirSync(o2.fdReport)
+                let { r, err } = await withRead(o2[name], 'EPERM', ['self'], () => recomputeStrategies(c, o2))
+                assert.deepEqual([err, r?.ok], [null, true], name)
             }
         })
 

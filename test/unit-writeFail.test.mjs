@@ -502,6 +502,8 @@ describe('寫入與清除之失敗不靜默(TS-36)', function() {
             let fdIn = path.resolve(d, 'lib')
             fs.mkdirSync(fdIn)
             let fdMeta = path.resolve(d, 'meta')
+            fs.mkdirSync(fdMeta)
+            fs.copyFileSync(path.resolve(c.fds.meta, 'paramsSource.json'), path.resolve(fdMeta, 'paramsSource.json')) //因子之版本核對先於建夾, 其紀錄在meta夾
             let fdRepDef = path.resolve(fdMeta, 'recompute')
             await expectFault('mkdirSync', isSame(fdRepDef), 'EACCES', () => recomputeStrategies(withFds({ meta: fdMeta }), { fdIn }), msgCreate('cfg.fds.meta'))
             let fdRep = path.resolve(d, 'rep')

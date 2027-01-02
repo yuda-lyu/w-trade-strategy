@@ -116,10 +116,11 @@ describe('parfor(平行執行器之必須參數)', function() {
             console.error = ce
         }
         assert.equal(r[0], 'resolve')
-        assert.deepEqual([...r[1]], [8, undefined, 12])
+        assert.deepEqual(r[1], [8, undefined, 12]) //失敗者為undefined而非缺項
         assert.deepEqual(got, [[8, 0, undefined], [undefined, 1, 'odd 7'], [12, 2, undefined]])
         assert.equal(logs.length, 1) //失敗者照舊印出
         assert.ok(logs[0].includes('odd 7'))
+        assert.ok(logs[0].startsWith('parfor: job 1 失敗(不炸批):'), logs[0]) //記錄指明是第幾個工作
     })
 
     //settleRaw, 同settle而保留拒絕之原值(可為null等)
@@ -177,6 +178,94 @@ describe('parfor(平行執行器之必須參數)', function() {
             }
         }
         assert.deepEqual(await settle(parfor(urlDouble, [1, 2], { takeLimit: 1, returnResult: true }), 20000), ['resolve', [2, 4]]) //已還原
+    })
+
+    //replyUrl, 收到工作即回傳body所組之訊息(可多則)之worker
+    let replyUrl = (body) => new URL(`data:text/javascript,${encodeURIComponent(`import { parentPort } from "worker_threads"; parentPort.on("message", ({ k, job }) => { ${body} })`)}`)
+    let MSG_BAD_REPLY = 'invalid message from worker: must be an object with k, the index of a job in progress'
+
+    it('worker重複回覆、回覆之k超出範圍或非物件者整批拒絕(固定訊息), 不把重複計入完成數而提早結束、漏掉結果', async function() {
+        this.timeout(60000)
+        for (let [name, body] of [
+            ['重複回覆', 'parentPort.postMessage({ k, r: job * 2 }); parentPort.postMessage({ k, r: job * 2 })'],
+            ['k超出範圍', 'parentPort.postMessage({ k: 99, r: 0 })'],
+            ['k非整數', 'parentPort.postMessage({ k: String(k), r: 0 })'],
+            ['非物件', 'parentPort.postMessage("x")'],
+            ['null', 'parentPort.postMessage(null)'],
+        ]) {
+            assert.deepEqual(await settle(parfor(replyUrl(body), [1, 2, 3], { takeLimit: 1, returnResult: true }), 20000), ['reject', MSG_BAD_REPLY], name)
+        }
+    })
+
+    it('fpWorker非URL物件且非非空字串者於起worker之前以固定訊息拒絕', async function() {
+        for (let bad of ['', null, undefined, 5, {}, ['a']]) {
+            assert.deepEqual(await settle(parfor(bad, [1], { takeLimit: 1 }), 5000), ['reject', 'invalid fpWorker: must be a non-empty string or a URL object'], JSON.stringify(bad))
+        }
+    })
+
+    it('jobs於呼叫時取定: 呼叫後立即改動呼叫端之陣列, 本批仍依原內容執行', async function() {
+        this.timeout(30000)
+        let jobs = [1, 2, 3]
+        let pm = parfor(urlDouble, jobs, { takeLimit: 1, returnResult: true })
+        jobs.length = 1
+        assert.deepEqual(await settle(pm, 20000), ['resolve', [2, 4, 6]])
+    })
+
+    it('cb回傳Promise者等其完成才計該job完成; 回傳被拒之Promise即整批拒絕(原因原樣)', async function() {
+        this.timeout(30000)
+        let release = null
+        let called = null
+        let pmCalled = new Promise((resolve) => {
+            called = resolve
+        })
+        let pm = parfor(urlDouble, [1], {
+            takeLimit: 1,
+            returnResult: true,
+            cb: () => new Promise((resolve) => {
+                release = resolve
+                called()
+            }),
+        })
+        await pmCalled
+        assert.deepEqual(await settle(pm, 200), ['pending']) //cb未完成前不落定(否定斷言之短觀察窗)
+        release()
+        assert.deepEqual(await settle(pm, 20000), ['resolve', [2]])
+
+        let opt = {
+            takeLimit: 1,
+            returnResult: true,
+            cb: async () => {
+                throw new Error('cb rejected')
+            },
+        }
+        assert.deepEqual(await settle(parfor(urlDouble, [1, 2], opt), 20000), ['reject', 'cb rejected'])
+    })
+
+    it('整批拒絕時等全部worker結束才落定', async function() {
+        let WorkerOri = wt.Worker
+        let nAsk = 0
+        let nEnded = 0
+        wt.Worker = class extends EventEmitter {
+            postMessage() {
+                setImmediate(() => this.emit('error', new Error('worker boom')))
+            }
+
+            async terminate() {
+                nAsk++
+                await new Promise((resolve) => setTimeout(resolve, 30))
+                nEnded++
+            }
+        }
+        syncBuiltinESMExports()
+        try {
+            assert.deepEqual(await settle(parfor(urlDouble, [1, 2], { takeLimit: 2, returnResult: true }), 5000), ['reject', 'worker boom'])
+            assert.ok(nAsk > 0)
+            assert.equal(nEnded, nAsk) //落定時每個terminate皆已完成
+        }
+        finally {
+            wt.Worker = WorkerOri
+            syncBuiltinESMExports()
+        }
     })
 
     it('有效輸入不變: 空陣列不起worker(returnResult者得[], 否則undefined); 一般陣列依序回傳; 未給opt照常', async function() {

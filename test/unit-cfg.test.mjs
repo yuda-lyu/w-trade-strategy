@@ -158,7 +158,7 @@ describe('cfg', function() {
             assert.deepStrictEqual(normalizeCfg({ ...base(), settings: { uIni: 5000, uTrade: v, rFee: 0 } }).settings, { uIni: 5000, uTrade: 1, rFee: 0 })
         }
         assert.deepStrictEqual(normalizeCfg({ ...base(), settings: { uIni: '', rFee: false } }).settings, { uIni: '', uTrade: 1, rFee: false })
-        assert.throws(() => normalizeCfg({ ...base(), settings: { other: null } }), { message: 'invalid cfg.settings: must only have keys uIni, uTrade, rFee, unit' }) //不認得之鍵不因值為null而略過
+        assert.throws(() => normalizeCfg({ ...base(), settings: { other: null } }), { message: 'invalid cfg.settings: must only have keys uIni, uTrade, rFee, unit (unknown key: other)' }) //不認得之鍵不因值為null而略過
     })
 
     it('fds預設於root下之固定子夾, 可逐一覆寫', function() {

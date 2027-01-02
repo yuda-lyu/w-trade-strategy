@@ -561,7 +561,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         })
 
         it('C12 平行執行以null等值拒絕者亦為例外中止: 統計標crashed(錯誤物件記其訊息, 字串記其本身, null等記unknown)且不為完成, 拒絕之原因原樣上拋', async function() {
-            for (let [i, [v, crashed]] of [[null, 'unknown'], [undefined, 'unknown'], [0, 'unknown'], ['', 'unknown'], ['boom', 'boom'], [new Error('bang'), 'bang']].entries()) {
+            for (let [i, [v, crashed]] of [[null, 'unknown'], [undefined, 'unknown'], [0, '0'], [false, 'false'], [NaN, 'unknown'], ['', 'unknown'], ['boom', 'boom'], [new Error('bang'), 'bang']].entries()) {
                 let fdReport = path.resolve(fdTmp, `rep-falsy-${i}`)
                 let got = ['resolve']
                 let runFalsy = async () => {
@@ -1835,10 +1835,11 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         assert.ok(!rep.crashed.includes(fdOutC) && !/EPERM|operation not permitted/i.test(rep.crashed), 'C12 訊息不含路徑與原生訊息')
         assert.deepStrictEqual([rep.complete, rep.ok], [false, false])
         assert.strictEqual(fs.existsSync(path.resolve(fdReport, 'recompute.lock')), false) //C11 例外亦釋放
-        assert.ok(fs.existsSync(path.resolve(fdOutC, `${fns[1]}.tmp-recompute`)), '前提: 留有暫存檔')
+        assert.deepStrictEqual(fs.readdirSync(fdOutC).sort(), [fns[0], fns[1]].sort(), '改名失敗之暫存檔由寫檔函數即時清除') //TS-45 原子寫入: 失敗不留暫存檔
         assert.deepStrictEqual(snapshot(fdLib), before) //C10
         fs.rmSync(fpBlock, { recursive: true, force: true })
-        fs.writeFileSync(path.resolve(fdOutC, 'zz_orphan.json.tmp-recompute'), 'x', 'utf8') //不會被重寫之殘留暫存檔(須由開始時之清除移除)
+        fs.writeFileSync(path.resolve(fdOutC, 'zz_orphan.json.tmp-recompute'), 'x', 'utf8') //先前版本中斷所遺之暫存檔名(須由開始時之清除移除)
+        fs.writeFileSync(path.resolve(fdOutC, 'zz_orphan.json.4321-lz3k9q-a1b2.tmp'), 'x', 'utf8') //現行寫檔函數之暫存檔名(行程被強制結束者所遺, 亦須清除)
         let r2 = await rc(cfgU, { mode: 'write', fdOut: fdOutC, fdReport })
         assert.deepStrictEqual([r2.ok, r2.namesSame, r2.crashed], [true, true, null])
         assert.deepStrictEqual(fs.readdirSync(fdOutC).sort(), fns) //C10 殘留暫存檔已清除
@@ -1888,7 +1889,7 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
             let rn = fs.renameSync
             let n = 0
             fs.renameSync = (a, b, ...rest) => {
-                if (String(a).endsWith('.tmp-recompute') && path.resolve(String(b)).startsWith(fdOutE)) {
+                if (/\.\d+-[0-9a-z]+-[0-9a-z]{0,4}\.tmp$/.test(String(a)) && path.resolve(String(b)).startsWith(fdOutE)) {
                     n++
                     throw Object.defineProperty(new Error(`${name}: native message with path ${String(b)}`), 'code', desc)
                 }
@@ -1974,6 +1975,11 @@ describe('recomputeStrategies(策略庫依基礎單位重算)', function() {
         for (let fl of [[], 'a.json', [1]]) {
             await assert.rejects(rc(base, { mode: 'verify', files: fl, fdReport }), (e) => e.message === 'invalid opt.files: must be a non-empty array of file name strings', JSON.stringify(fl))
         }
+        let nRead = 0 //元素存取器第一次給現有檔名、其後給不存在者: 檢核通過者即以檢核當下所取之值處理, 每個元素只讀一次
+        let flip = [fns[0]]
+        Object.defineProperty(flip, 0, { enumerable: true, configurable: true, get: () => (nRead++ === 0 ? fns[0] : 'zz-none.json') })
+        let rf = await rc(base, { mode: 'verify', files: flip, fdReport: path.resolve(fdTmp, 'rep-flip') })
+        assert.deepStrictEqual([rf.ok, rf.nRun, nRead], [true, 1, 1])
         await assert.rejects(rc(cfgU, { mode: 'write', fdOut: path.resolve(fdTmp, 'out-x'), stopOnError: false, fdReport }), /^Error: invalid opt\.stopOnError: must be true or unset when mode is write/)
         for (let th of ['0.1x', '', ' ', true, [], NaN, Infinity, {}, '0x10']) {
             await assert.rejects(rc(cfgU, { mode: 'dry', thEqYr: th, fdReport }), (e) => e.message === 'invalid opt.thEqYr: must be a valid number', String(th))

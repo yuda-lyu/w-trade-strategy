@@ -208,7 +208,9 @@ describe('unit-entry(各入口之選項檢查)', function() {
             assert.deepEqual(f(nmPeriod), nmPeriod)
             assert.deepEqual(f({ ...nmPeriod, timeEndByMode: { long: ts[170] } }), nmPeriod)
             for (let ov of [{ timeEndd: ts[190] }, { debug: true }, { mode: 'long' }, { x: undefined }]) {
-                assert.equal(await msgOf(() => buildParams(c, { only: [C], nmPeriod: { ...nmPeriod, ...ov } })), 'invalid opt.nmPeriod: must only have keys timeStart, timeEnd, timeEndByMode', JSON.stringify(ov))
+                let [key] = Object.keys(ov)
+                let tail = key === 'debug' ? '' : ` (unknown key: ${key})` //debug為讀取函數自用之鍵, 另行拒絕
+                assert.equal(await msgOf(() => buildParams(c, { only: [C], nmPeriod: { ...nmPeriod, ...ov } })), `invalid opt.nmPeriod: must only have keys timeStart, timeEnd, timeEndByMode${tail}`, JSON.stringify(ov))
             }
             assert.equal(fs.existsSync(c.root), false)
         })
@@ -262,6 +264,19 @@ describe('unit-entry(各入口之選項檢查)', function() {
                 },
             })
             assert.deepEqual([{ code: 'EBUSY' }, { code: 5 }, { code: '' }, {}, evil, null, 'x'].map(codeOf), ['EBUSY', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown'])
+        })
+
+        it('系統錯誤碼: 只收認得之代碼(白名單)且只讀自有資料屬性; 自訂或任意字串(可能帶路徑等內容)、存取器與原型上之code皆為unknown, 存取器不執行', function() {
+            let nRead = 0
+            let viaGetter = Object.defineProperty({}, 'code', {
+                get: () => {
+                    nRead++
+                    return 'EPERM'
+                },
+            })
+            let errs = [{ code: 'EXDEV' }, { code: 'ERR_FS_EISDIR' }, { code: 'secret\\key' }, { code: 'E_CUSTOM' }, Object.create({ code: 'EPERM' }), viaGetter]
+            assert.deepEqual(errs.map(codeOf), ['EXDEV', 'ERR_FS_EISDIR', 'unknown', 'unknown', 'unknown', 'unknown'])
+            assert.equal(nRead, 0)
         })
     })
 

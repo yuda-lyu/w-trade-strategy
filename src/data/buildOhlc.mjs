@@ -23,6 +23,7 @@ import { readJsonOr, writeJson, nowIso } from '../util/fsx.mjs'
 import { putMark, dropMark } from '../util/mark.mjs'
 import { fpOhlcMarkOf, hashKlineOf } from './readOhlc.mjs'
 import { INTERVAL_SEC_DEFAULT, rawKeyOf } from '../cfg.mjs'
+import cfgAt from '../util/cfgAt.mjs'
 import { checkBasis } from '../util/basis.mjs'
 import { hasSkippedTime } from '../util/wallClock.mjs'
 import { optBol } from '../util/readOpt.mjs'
@@ -425,14 +426,15 @@ let buildOhlc = async (cfg, opt = {}) => {
 
     let { dropIncomplete, allowGaps } = readOhlcOpt(opt)
     let ott = makeOtt(cfg.timeZone)
+    let at = cfgAt(cfg) //路徑於呼叫當下定案(先於任何等待; 讀寫用at, 交給使用端函數者仍為cfg)
 
     //basis, 工作根之口徑檢查(標記存在而口徑不同或無法解析即throw; 無標記而為非預設口徑者, 該口徑所綁之既有產物須為空; 皆先於任何讀寫; 本階段不寫標記)
-    checkBasis(cfg, 'ohlc')
+    checkBasis(at, 'ohlc')
 
     //getArr, 回傳{arr,whereOf}: whereOf為async (time) => 該時間各列之位置(只於有重複時才呼叫, 故另讀一次而不逐列記下)
     let getArr = async (cointpe) => {
         if (cfg.source === 'binance') {
-            let fdSrcCsv = path.resolve(cfg.fds.raw, cfg.name, cointpe, rawKeyOf(cfg)) //下載結果之資料夾: 直接下載者為interval(既有), 須合併者為下載套件之合併輸出夾(含偏移與dayStart)
+            let fdSrcCsv = path.resolve(at.fds.raw, cfg.name, cointpe, rawKeyOf(cfg)) //下載結果之資料夾: 直接下載者為interval(既有), 須合併者為下載套件之合併輸出夾(含偏移與dayStart)
             if (!fsIsFolder(fdSrcCsv)) {
                 throw new Error(`尚無下載數據資料夾[${fdSrcCsv}], 請先執行fetchData`)
             }
@@ -529,11 +531,11 @@ let buildOhlc = async (cfg, opt = {}) => {
     }
 
     //write, 三檔分次寫出: 先寫下未完成標記, 全部寫成後移除
-    let fpMark = fpOhlcMarkOf(cfg)
+    let fpMark = fpOhlcMarkOf(at)
     putMark(fpMark, {}, 'cfg.fds.meta')
-    writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyOhlc}.json`), arrP, { format: false, name: 'cfg.fds.ohlc' })
+    writeJson(path.resolve(at.fds.ohlc, `${cfg.keyOhlc}.json`), arrP, { format: false, name: 'cfg.fds.ohlc' })
     if (arrI) {
-        writeJson(path.resolve(cfg.fds.ohlc, `${cfg.keyIndex}.json`), arrI, { format: false, name: 'cfg.fds.ohlc' })
+        writeJson(path.resolve(at.fds.ohlc, `${cfg.keyIndex}.json`), arrI, { format: false, name: 'cfg.fds.ohlc' })
     }
 
     //meta
@@ -544,8 +546,8 @@ let buildOhlc = async (cfg, opt = {}) => {
         timeLast = last(arrI)[KEY_TIME] < timeLast ? last(arrI)[KEY_TIME] : timeLast
     }
     //hashPrice, hashIndex: 所寫兩檔內容之雜湊(與因子來源紀錄同一函數), 供判定本次之K線是否改變; 不作為因子與快取是否有效之依據(該等判定直接取現有檔案之雜湊)
-    let hashPrice = hashKlineOf(cfg, cfg.keyOhlc)
-    let hashIndex = arrI ? hashKlineOf(cfg, cfg.keyIndex) : null
+    let hashPrice = hashKlineOf(at, cfg.keyOhlc)
+    let hashIndex = arrI ? hashKlineOf(at, cfg.keyIndex) : null
     let meta = {
         name: cfg.name,
         symbol: cfg.symbol,
@@ -562,7 +564,7 @@ let buildOhlc = async (cfg, opt = {}) => {
         ...(gaps !== null ? { gaps } : {}),
         at: nowIso(),
     }
-    let fpMeta = path.resolve(cfg.fds.meta, 'ohlc.json')
+    let fpMeta = path.resolve(at.fds.meta, 'ohlc.json')
     let prev = readJsonOr(fpMeta, null)
     let changed = get(prev, 'hashPrice') !== hashPrice || get(prev, 'hashIndex') !== hashIndex //前次沒有紀錄或沒有雜湊(先前版本所寫)者視為已變
     writeJson(fpMeta, meta, { name: 'cfg.fds.meta' })
